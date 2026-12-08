@@ -1,0 +1,30 @@
+{
+  "format": "weekly-engine-result@1",
+  "engine": "last-observed",
+  "snapshot_sha256": "77aba48232d56862d6c68e2c4ad16989e246a48b79a35f035045f07fd93ae4e3",
+  "plan_sha256": "e2e8b346bc352056cd4b34bd690bbd18c9514de8bf80dbb1e9fecc71158a7878",
+  "input_sha256": "3b1fce22e59837e26646af3fb6f95160b7f1796c42fae1bb123946b4dba7320f",
+  "cutoff": "2026-05-04",
+  "weeks": 70,
+  "missing": 3,
+  "kind": "baseline",
+  "source": "last observed weekly sum",
+  "future": [
+    {
+      "week": "2026-05-11",
+      "value": "133"
+    },
+    {
+      "week": "2026-05-18",
+      "value": "133"
+    },
+    {
+      "week": "2026-05-25",
+      "value": "133"
+    },
+    {
+      "week": "2026-06-01",
+      "value": "133"
+    }
+  ]
+}

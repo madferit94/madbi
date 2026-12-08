@@ -1,0 +1,11 @@
+test_anchor_missing_and_short_history (test_compute.WeeklyTests.test_anchor_missing_and_short_history) ... ok
+test_bom_quoted (test_compute.WeeklyTests.test_bom_quoted) ... ok
+test_decimal_beyond_default_precision (test_compute.WeeklyTests.test_decimal_beyond_default_precision) ... ok
+test_history_and_view_exact (test_compute.WeeklyTests.test_history_and_view_exact) ... ok
+test_reject_bad_inputs (test_compute.WeeklyTests.test_reject_bad_inputs) ... ok
+test_reject_plan (test_compute.WeeklyTests.test_reject_plan) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.003s
+
+OK

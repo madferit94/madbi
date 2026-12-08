@@ -1,0 +1,43 @@
+{
+  "format": "weekly-engine-result@1",
+  "engine": "timestral-5m",
+  "snapshot_sha256": "77aba48232d56862d6c68e2c4ad16989e246a48b79a35f035045f07fd93ae4e3",
+  "plan_sha256": "e2e8b346bc352056cd4b34bd690bbd18c9514de8bf80dbb1e9fecc71158a7878",
+  "input_sha256": "9d21e371fa9dc3e66c91750ed97fa0254d81423cab22f0382b52ba4d1bf9ec53",
+  "cutoff": "2026-06-01",
+  "weeks": 74,
+  "missing": 3,
+  "kind": "model",
+  "source": "mistralai/Timestral-5M",
+  "device": "cpu",
+  "precision": "float32",
+  "revision": "bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f",
+  "checkpoint_sha256": "7ace108c4987e7f2a99a75a445240019d1d31c2117139d1bd05ffdfd25aca738",
+  "source_commit": "a534bdbd244d64f3d9d743f46c7bf6fc330ed4ff",
+  "future": [
+    {
+      "week": "2026-06-08",
+      "p10": "108.88243103027344",
+      "p50": "118.65213012695312",
+      "p90": "126.66511535644531"
+    },
+    {
+      "week": "2026-06-15",
+      "p10": "115.45198059082031",
+      "p50": "126.60865783691406",
+      "p90": "136.75196838378906"
+    },
+    {
+      "week": "2026-06-22",
+      "p10": "119.74073791503906",
+      "p50": "130.54855346679688",
+      "p90": "140.58074951171875"
+    },
+    {
+      "week": "2026-06-29",
+      "p10": "126.265380859375",
+      "p50": "135.95986938476562",
+      "p90": "146.2174530029297"
+    }
+  ]
+}

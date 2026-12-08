@@ -1,0 +1,13 @@
+test_baseline_is_past_only (test_forecast.ContractTest.test_baseline_is_past_only) ... ok
+test_future_rollover (test_forecast.ContractTest.test_future_rollover) ... ok
+test_null_is_not_zero (test_forecast.ContractTest.test_null_is_not_zero) ... ok
+test_real_receipt_read_only (test_forecast.ContractTest.test_real_receipt_read_only) ... ok
+test_reject_crossing_nonfinite_and_invalid_horizon (test_forecast.ContractTest.test_reject_crossing_nonfinite_and_invalid_horizon) ... ok
+test_reject_duplicate_gap_nonmonday_and_noncanonical_iso (test_forecast.ContractTest.test_reject_duplicate_gap_nonmonday_and_noncanonical_iso) ... ok
+test_reject_short_missing_and_bad_numeric_input (test_forecast.ContractTest.test_reject_short_missing_and_bad_numeric_input) ... ok
+test_shared_history_contract_never_uses_padded_view (test_forecast.ContractTest.test_shared_history_contract_never_uses_padded_view) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.004s
+
+OK

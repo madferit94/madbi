@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "chart": "line",
+  "x": {
+    "type": "time",
+    "field": "거래일",
+    "grain": "week",
+    "week_start": "monday"
+  },
+  "y": {
+    "type": "number",
+    "field": "매출",
+    "aggregate": "sum"
+  },
+  "period": {
+    "weeks": 12,
+    "anchor": "max_valid_date",
+    "include_anchor_week": true
+  }
+}

@@ -1,0 +1,13 @@
+# dependencies and builds
+node_modules/
+.next/
+.npm-cache/
+__pycache__/
+*.pyc
+.DS_Store
+# user data and local runtime (never commit)
+rea-app/.data/
+.data/
+# local prediction engine: Python environment, model weights, upstream source copy
+mad-bi/forecast_v1/.local/
+.env*

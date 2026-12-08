@@ -1,0 +1,13 @@
+./README.md: OK
+./REPORT.md: OK
+./WIKI.md: OK
+./WORKLOG.md: OK
+./chart_plan.py: OK
+./evidence/green.log: OK
+./evidence/red.log: OK
+./evidence/weekly_plan.json: OK
+./fixtures/weekly_sales.csv: OK
+./recommend.py: OK
+./schema.py: OK
+./test_core.py: OK
+e2607543f75294af19ac45792d360bdc8e8734c8396341943a90c308b7682ea3  SHA256SUMS

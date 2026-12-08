@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "sha256": {
+    "REPORT.md": "8e1372a345ea4d6a8f2664364f3e985f5d342bda536992433889818cc0bc3831",
+    "RESULT_CONTRACT.md": "942ffc1ffb13a21b4f840b0c68e62be799a87a39b97cce1c3ade207a2442d6fa",
+    "REVIEW_HANDOFF.md": "b6cb54e0f4aa1a68fb743cc34863214b9dd2f4d6cc776dc381e855ee10652300",
+    "WORKLOG.md": "fae850f87dc1888aaaa9582550bb115732b6b7427a334eeb7527a93ca54a2250",
+    "dispatch.py": "da163b0174ef49bded85d5a33ed02468c6daea38a1a8ad60fd34821cd2fbaf67",
+    "evidence/cli-check.log": "1b78c7bee83564eceac69c38dce9c197f39d1852949b2dbdf221258e23504a0c",
+    "evidence/comparison.json": "8f90f0c0bf5e1732da6c0b0ed5ae6a6cc4712b80e7656f69d8a275df9af12491",
+    "evidence/future-last-observed.json": "1aa3e0a7a8de5d5cc92405e9b54f61b444b872583dd6cf39289f7a52a02831f7",
+    "evidence/future-timestral-5m.json": "56a9c3d88147b3b12e9e381be0fdb35d55cfc0d2a109a76ec9800b6f96e047c1",
+    "evidence/holdout-last-observed.json": "3e3a30caba37f430deb6faedb9cbbe18cbac92b2535020983014d7b8285a4b22",
+    "evidence/holdout-timestral-5m.json": "b4eb8723cd1c12daa7cda72cc4ce30f73fa35d9aa2662f93972d51cd105a19c1",
+    "evidence/inference-exit.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+    "evidence/inference.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "evidence/tests-exit.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+    "evidence/tests.log": "868562305e75f03d791f7d090d6e4863ab9ea25fd61f50eeeea582fd696a258f",
+    "evidence/weekly.json": "85f811894e79efba5479ac8d20eb9767661cf8a2ce220c96f44e543e75d64b12",
+    "fixtures/plan.json": "a1b2306590996260ff2cbb69a30f9255a506cb61866f108191ec38724fff9bc0",
+    "fixtures/sales.csv": "77aba48232d56862d6c68e2c4ad16989e246a48b79a35f035045f07fd93ae4e3",
+    "run_evidence.py": "0eb14f5c1a66438e818e557d5d0599f5fa259079acd639ff3643f03fe09736d7",
+    "test_dispatch.py": "65dbe729aba229366404e6b98c25d9bb5b8b8dbb177bfd6328103389d7b204ac"
+  },
+  "dependencies": {
+    "../forecast_v1/manifest.json": "bbe19c7ecb24ef8571f0c3776da33fcf3cbf79b2912a482fd5a0c22128ac08e4",
+    "../compute_v1/compute.py": "942bd983cba7be7b1a0a21f0110d31615e29174259887968720d836d1639927f",
+    "../compute_v1/INTERCHANGE.md": "cd05f5e634b4e8c8a83a2e563fb4621e145cd5a23f9808c8fbd1207ef7756630",
+    "../schema.py": "2266d6340d06d118db29d929af039b2b686d52440395228106a28cad1f5100d7",
+    "../chart_plan.py": "1271e0b4d1af393871bbe89c0bf9b742afffff78f58be4f9dade74dd8ea0401f",
+    "../../coordination/MAD-BI-TWO-LAYER-FORECAST-V1.md": "c33508cb841ccef5b88f89cd66f7eabbada2ee69465511648ef3e5cd3057d694"
+  }
+}

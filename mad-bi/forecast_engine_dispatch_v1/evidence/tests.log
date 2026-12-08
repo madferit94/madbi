@@ -1,0 +1,11 @@
+test_all_weekly_sums_from_source (__main__.DispatchTest.test_all_weekly_sums_from_source) ... ok
+test_engine_port_excludes_holdout_and_row_metadata (__main__.DispatchTest.test_engine_port_excludes_holdout_and_row_metadata) ... ok
+test_paired_holdout_errors (__main__.DispatchTest.test_paired_holdout_errors) ... ok
+test_result_contract_and_port_digests (__main__.DispatchTest.test_result_contract_and_port_digests) ... ok
+test_snapshot_mismatch_and_unknown_engine_stop_before_aggregation (__main__.DispatchTest.test_snapshot_mismatch_and_unknown_engine_stop_before_aggregation) ... ok
+test_unavailable_without_fallback (__main__.DispatchTest.test_unavailable_without_fallback) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.006s
+
+OK

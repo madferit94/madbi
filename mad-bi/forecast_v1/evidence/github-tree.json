@@ -1,0 +1,171 @@
+{
+  "sha": "dcd542c89dce5bd6d97147eb12408b3407a89843",
+  "url": "https://api.github.com/repos/mistralai/timestral/git/trees/dcd542c89dce5bd6d97147eb12408b3407a89843",
+  "tree": [
+    {
+      "path": ".gitignore",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "9c831bc8c4603a6a9729a4ec6b4530d95b04c568",
+      "size": 74,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/9c831bc8c4603a6a9729a4ec6b4530d95b04c568"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "356c033b6082b14821f23ebaabae17dfac5257f4",
+      "size": 1303,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/356c033b6082b14821f23ebaabae17dfac5257f4"
+    },
+    {
+      "path": "LICENSE",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+      "size": 11358,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/d645695673349e3947e8e5ae42332d0ac3164cd7"
+    },
+    {
+      "path": "README.md",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "68e2fbdcb0df5657ffff686bc0f65573d6d0690c",
+      "size": 7859,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/68e2fbdcb0df5657ffff686bc0f65573d6d0690c"
+    },
+    {
+      "path": "assets",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "158572a4946c3634a8e1d86e14e0a749efe2bdd4",
+      "url": "https://api.github.com/repos/mistralai/timestral/git/trees/158572a4946c3634a8e1d86e14e0a749efe2bdd4"
+    },
+    {
+      "path": "assets/timestral-banner.jpg",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "3598f3d8392318b24754b2edcafab6e27da09d26",
+      "size": 219811,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/3598f3d8392318b24754b2edcafab6e27da09d26"
+    },
+    {
+      "path": "pyproject.toml",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "09cb4869bd06e708df3ae5b5d91cb6582b5fb3c2",
+      "size": 544,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/09cb4869bd06e708df3ae5b5d91cb6582b5fb3c2"
+    },
+    {
+      "path": "src",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "34de714a1dea5757558754909c1ce789e5e33ad5",
+      "url": "https://api.github.com/repos/mistralai/timestral/git/trees/34de714a1dea5757558754909c1ce789e5e33ad5"
+    },
+    {
+      "path": "src/timestral",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "5690602aa100df146f8f70b2187d9332203994ad",
+      "url": "https://api.github.com/repos/mistralai/timestral/git/trees/5690602aa100df146f8f70b2187d9332203994ad"
+    },
+    {
+      "path": "src/timestral/__init__.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "d7183ea488209f4bc3fabdd28ac3401cc1a8a01c",
+      "size": 386,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/d7183ea488209f4bc3fabdd28ac3401cc1a8a01c"
+    },
+    {
+      "path": "src/timestral/config.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "c530dfdd189f772edff6158296b745267cc48043",
+      "size": 5234,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/c530dfdd189f772edff6158296b745267cc48043"
+    },
+    {
+      "path": "src/timestral/covariate_encoding.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "f68fb613d58992235245846c5d29d90002eecf21",
+      "size": 3292,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/f68fb613d58992235245846c5d29d90002eecf21"
+    },
+    {
+      "path": "src/timestral/forecaster.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "ad7c8f4fc1efb925f91ef4668bc21067196eaeb8",
+      "size": 24588,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/ad7c8f4fc1efb925f91ef4668bc21067196eaeb8"
+    },
+    {
+      "path": "src/timestral/layers.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "4185f0a04fc93c5b7eb9b58de995c902a1ed5a04",
+      "size": 10924,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/4185f0a04fc93c5b7eb9b58de995c902a1ed5a04"
+    },
+    {
+      "path": "src/timestral/loading.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "aca2cf9d5a156ce9709e3eb576f62fe685619eed",
+      "size": 2747,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/aca2cf9d5a156ce9709e3eb576f62fe685619eed"
+    },
+    {
+      "path": "src/timestral/masks.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "c7f0a27f1e033c59fce835cc95420e4707056209",
+      "size": 7236,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/c7f0a27f1e033c59fce835cc95420e4707056209"
+    },
+    {
+      "path": "src/timestral/model.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "2136569de0450166dd6724bc2f4193b62ec1f5b0",
+      "size": 13680,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/2136569de0450166dd6724bc2f4193b62ec1f5b0"
+    },
+    {
+      "path": "src/timestral/scaler.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "b8aa8691e6cd1e668c653b8043bd01e6b4e7a99d",
+      "size": 10680,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/b8aa8691e6cd1e668c653b8043bd01e6b4e7a99d"
+    },
+    {
+      "path": "tests",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "6e83235a207d5616f59e9930a772ca7a91887eb0",
+      "url": "https://api.github.com/repos/mistralai/timestral/git/trees/6e83235a207d5616f59e9930a772ca7a91887eb0"
+    },
+    {
+      "path": "tests/test_forecaster.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "39c3f72707cae360dc96707711dd2b60a2de5b17",
+      "size": 4498,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/39c3f72707cae360dc96707711dd2b60a2de5b17"
+    },
+    {
+      "path": "uv.lock",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "2fb41bb674a1a585ceddb3c5734c8b1e854d8b20",
+      "size": 213089,
+      "url": "https://api.github.com/repos/mistralai/timestral/git/blobs/2fb41bb674a1a585ceddb3c5734c8b1e854d8b20"
+    }
+  ],
+  "truncated": false
+}
