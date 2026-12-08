@@ -1,0 +1,71 @@
+# MAD BI
+
+[한국어](README.md) · English
+
+MAD BI is a macOS data analysis notebook. Import a CSV or Excel file and ask a question in plain language. An AI coding agent writes SQL or Python, the Mac runs the code against the full dataset, and the notebook keeps the resulting table, chart, explanation, and code together. For forecasts and comparisons, specialist tools also report how their methods performed on historical data.
+
+Submitted as the implementation component of an STA final project. This is a development-stage MVP.
+
+## Working in the notebook
+
+| Area | What you can do |
+|---|---|
+| Left sidebar | Browse source files, joined tables, and analysis cells. Rename, reorder, or remove cells. |
+| Notebook | Inspect results and code, arrange dashboard cards, prepare reports, review versions and evaluations, and export your work. |
+| Chat | Ask a question, queue a follow-up while an analysis runs, or switch to specialist mode. |
+
+The app reads UTF-8 and Korean CP949 CSVs as well as Excel files. You can request joins and data preparation in chat, change chart types, colors, or axes, and rerun a cell with updated data. The UI offers 11 chart types and includes a dashboard, reports, version history, and a wiki. Export formats include Python scripts, Jupyter notebooks, HTML, and PDF.
+
+## Specialist analysis
+
+Confirm the table, columns, and time window before running a specialist.
+
+| Tool | Task | How to read its check |
+|---|---|---|
+| MadPredict | Predict a value from tabular data and show contributing factors | Fits on earlier observations and evaluates on later ones. |
+| MadCast | Select a method for a calendar-based forecast from 10–12 candidates | Checks whether it improves on carrying forward the last value by at least 10%. |
+| MadCluster | Group similar rows | Checks whether groups recur when rows are resampled. |
+| MadOdd | Flag unusual combinations of values | Reports agreement between two detection methods. |
+| MadPair | Compare two participants under comparable conditions in shared events | Shows the gap and its trend, with three checks including a held-out comparison. |
+| MadNext | Forecast the next N events for each participant | Compares nine candidates, including averages, smoothing, trend, Timestral, and a blend. Uses the overall mean if the selected method fails to improve on it by at least 10% in evaluation. |
+| Timestral | Forecast the next four weekly totals with a range | Holds out the latest four weeks and compares predictions with observations. |
+
+## Source layout
+
+- [rea-app/app](rea-app/app) contains the Next.js and React interface and API routes.
+- [rea-app/lib](rea-app/lib) contains the DuckDB and Python execution paths, agent integration, and specialist definitions.
+- [rea-app/native](rea-app/native) contains the macOS WKWebView shell.
+- [mad-bi](mad-bi) contains the local forecasting engine, including the pinned Timestral runner, dispatch logic, and compute components.
+
+The app routes a question to a text response, a code-based analysis, or a specialist proposal. General analysis uses the selected Codex, Claude Code, or Antigravity CLI signed in on the Mac. Usage is charged to the corresponding account.
+
+## Local execution and data sent to the agent
+
+Source files and saved results are stored in the local app data directory. The agent receives analysis context, which can include the question, column names and types, cell titles and questions, and result tables. Specialist mode can also pass the previous run’s input settings, such as participant names, periods, and colors.
+
+The native app uses a loopback server on port 4455 with Host and Origin checks and a per-launch UI token. Generated Python runs under macOS sandbox restrictions with a 30-second timeout, restricted file access, and no network access. The DuckDB execution path disables external file access and automatic extension installation/loading, and locks these settings. External programs are launched with argument arrays.
+
+## Running the source
+
+This repository publishes source code. The packaged macOS application, its build and installation scripts, the Python runtime, and model weights are not included.
+
+- Install app dependencies with `npm install` inside [rea-app](rea-app).
+- Analysis requires a Python 3.11 environment with pandas.
+- The forecast engine requires its [Python dependencies](mad-bi/forecast_v1/requirements.txt) and the pinned `mistralai/Timestral-5M` checkpoint. See the [engine report](mad-bi/forecast_v1/REPORT.md) and [manifest](mad-bi/forecast_v1/manifest.json). The engine expects local assets under `mad-bi/forecast_v1/.local/`.
+- `npm run dev` previews the interface on port 4318. Analysis APIs expect requests on 127.0.0.1:4455 through the native macOS shell.
+
+## Current scope and limitations
+
+- Evaluation used public datasets. The project has not been tested on company HR or B2B data or through a user study.
+- Use general analysis mode for data preparation before running a specialist.
+- A December 8, 2026 code review documented unresolved cases involving saving a passing MadNext result, overlap between selection and evaluation periods in short histories, comparisons across participants with unequal histories, specialist follow-ups after reordering cells, lost inputs when reopening saved conversations, and concurrent saves.
+- An 80% forecast range is estimated from historical errors. Coverage on new observations can differ.
+- The application targets macOS.
+
+## Third-party components and licensing
+
+The repository includes the [Timestral code license](mad-bi/forecast_v1/evidence/CODE-LICENSE.txt) and [model weights license](mad-bi/forecast_v1/evidence/WEIGHTS-LICENSE.txt). The code is licensed under Apache 2.0. The weights have a separate Modified MIT License with a company revenue restriction. Model weights are omitted from this repository.
+
+Next.js, React, DuckDB, and csv-parse retain their respective licenses. The F1 presentation used F1DB (CC BY 4.0), OpenF1, and TracingInsights. Those datasets are omitted from this repository.
+
+A license for the project's own code has not been selected. Contact the author for permission to copy, redistribute, or modify it.
