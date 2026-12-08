@@ -135,6 +135,8 @@ function validChart(c) {
         // Long-format results (x, group, value): one series per value of this column.
         ...(typeof c.series === 'string' && c.series ? { series: c.series } : {}),
         ...(validColors(c.colors) ? { colors: validColors(c.colors) } : {}),
+        // Scatter: join each series' points in row order (e.g. speed along a lap).
+        ...(c.type === 'scatter' && c.connect === true ? { connect: true } : {}),
         // Bars: true = axis from zero, false = close-up on the differences, unset = decided from the values.
         ...(c.zero === true || c.zero === false ? { zero: c.zero } : {}),
         // A reference line is a fixed number or a result column (its first value), e.g. an average computed in SQL.
@@ -281,6 +283,18 @@ export async function saveChart(analysisId, runId, chart) {
   if (!isExtendedChart(next.type) && next.type !== 'none' && (!cols.includes(next.x) || !next.y.length || next.y.some(y => !cols.includes(y)) || (next.series && !cols.includes(next.series))))
     throw Object.assign(Error('차트의 열 이름을 확인해 주세요.'), { user: true });
   run.chart = isExtendedChart(next.type) ? next : { ...next, refLines: (next.refLines ?? []).filter(r => r.value !== undefined || cols.includes(r.column)) };
+  run.chartEditedAt = Date.now();
+  await save(analysisId, run);
+  return run;
+}
+
+// Colours picked from the legend of a specialist's chart (the chart itself is the specialist's and is not otherwise editable).
+export async function saveSpecialistColors(analysisId, runId, index, colors) {
+  const run = await readRun(analysisId, runId);
+  const figure = Number.isInteger(index) ? run?.specialistResult?.charts?.[index] : null;
+  if (!figure?.chart) throw Object.assign(Error('색을 바꿀 차트를 찾을 수 없습니다.'), { user: true });
+  const clean = validColors(colors);
+  if (clean) figure.chart.colors = clean; else delete figure.chart.colors;
   run.chartEditedAt = Date.now();
   await save(analysisId, run);
   return run;

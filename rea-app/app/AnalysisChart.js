@@ -2,7 +2,7 @@
 
 import {formatCompact} from '../lib/number-format.mjs';
 import {ColumnFormats, useLabels} from './useNumberPrefs';
-import {useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {formatContribution} from '../lib/contribution-format.mjs';
 
 import {W, H, L, R, T, B, PALETTE, painter, niceTicks, fmt, Frame, useTween, usePoint, num, Tip, Guide} from './ChartFrame';
@@ -24,15 +24,36 @@ function pivot(result, chart) {
 }
 
 // formats: {column: spec} from the cell's table tools, for values written on the chart.
-export function ResultChart({result, chart, formats = null}) {
+export function ResultChart({result, chart, formats = null, onColor = null}) {
   if (!result || !chart || !Array.isArray(chart.y)) return null;
   return <ColumnFormats.Provider value={formats}>{isExtendedChart(chart.type)
     ? (validExtendedChart(chart,result) ? <ResultChartVariant key={chart.type} result={result} chart={chart}/> : null)
-    : <CartesianChart result={result} chart={chart}/>}</ColumnFormats.Provider>;
+    : <CartesianChart result={result} chart={chart} onColor={onColor}/>}</ColumnFormats.Provider>;
 }
 
-function CartesianChart({result: input, chart: spec}) {
+// A legend entry that opens a short colour list: the colour is saved for this chart only.
+const SWATCHES = ['#ED1131', '#FFD800', '#B79CF0', '#3B82F6', '#22C55E', '#F97316', '#14B8A6', '#EC4899', '#A3A3A3', '#FFFFFF'];
+function LegendPick({name, open, own, onOpen, onClose, onColor, children}) {
+  const box = useRef(null);
+  useEffect(()=>{ if (!open) return;
+    const out = e => { if (box.current && !box.current.contains(e.target)) onClose(); };
+    const key = e => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('mousedown', out); window.addEventListener('keydown', key);
+    return ()=>{ window.removeEventListener('mousedown', out); window.removeEventListener('keydown', key); }; },[open]);
+  return <span className="legend-pick" ref={box}>
+    <button type="button" className="legend-button" aria-expanded={open} title={name + ' · 눌러서 색 바꾸기'} onClick={onOpen}>{children}</button>
+    {open && <span className="legend-pop" role="dialog" aria-label={name + ' 색 고르기'}>
+      <span className="legend-swatches">{SWATCHES.map(hex => <button type="button" key={hex} className="legend-swatch" style={{background: hex}} aria-label={'색 ' + hex} title={hex}
+        onClick={()=>{ onColor(name, hex.toLowerCase()); onClose(); }}/>)}</span>
+      <label className="legend-custom">다른 색<input type="color" aria-label={name + ' 색 직접 고르기'} defaultValue="#888888" onChange={e=>onColor(name, e.target.value, true)}/></label>
+      {own && <button type="button" className="link small-link" onClick={()=>{ onColor(name, null); onClose(); }}>기본 색으로</button>}
+    </span>}
+  </span>;
+}
+
+function CartesianChart({result: input, chart: spec, onColor = null}) {
   const [hover,setHover] = useState(null);   // index of the row under the pointer
+  const [pick,setPick] = useState(null);     // legend name whose colour list is open
   const tween = useTween();
   const {label, full:fullOf} = useLabels();
   if (!input || !spec || spec.type === 'none') return null;
@@ -71,7 +92,7 @@ function CartesianChart({result: input, chart: spec}) {
       return [v.filter(n => n > 0).reduce((a, b) => a + b, 0), v.filter(n => n < 0).reduce((a, b) => a + b, 0)]; })
     : [...rows.flatMap(r => ys.map(i => Number(r[i])).filter(Number.isFinite)), ...refs.map(l => l.value), ...bandValues];
   const scatter = chart.type === 'scatter';
-  const xsNum = scatter ? rows.map(r => Number(r[xi])) : null;
+  const xsNum = scatter ? rows.map(r => blank(r[xi]) ? NaN : Number(r[xi])) : null;   // an empty x is not 0
   // Bars normally stand on zero. When every bar is positive and they differ by little, the difference cannot be seen
   // from zero, so the axis starts just below the smallest bar and the chart says so (a break mark and a caption).
   // chart.zero: true keeps zero, false asks for the close-up, unset decides by how close the values are.
@@ -84,8 +105,10 @@ function CartesianChart({result: input, chart: spec}) {
   const y = v => T + (H - T - B) * (1 - (v - ticks[0]) / (ticks.at(-1) - ticks[0]));
   const band = (W - L - R) / rows.length;
   let x = i => L + band * (i + .5);
-  if (scatter && xsNum.every(Number.isFinite)) {
-    const xt = niceTicks(Math.min(...xsNum), Math.max(...xsNum));
+  const xsFinite = scatter ? xsNum.filter(Number.isFinite) : [];
+  if (scatter && xsFinite.length && xsFinite.length >= xsNum.filter((v, i) => !blank(rows[i][xi])).length) {
+    // Rows without an x are left out (x(i) is NaN, so they draw no point and join no line).
+    const xt = niceTicks(Math.min(...xsFinite), Math.max(...xsFinite));
     x = i => L + (W - L - R) * ((xsNum[i] - xt[0]) / (xt.at(-1) - xt[0]));
   }
   const labels = rows.map(r => r[xi]);
@@ -163,8 +186,11 @@ function CartesianChart({result: input, chart: spec}) {
           {points.length <= 40 && !chart.dashed?.includes(yNames[s]) && points.map((p, i) => <circle key={i} cx={p[0]} cy={p[1]} r="3.2" style={{fill: ink(s)}}/>)}
         </g>;
       })}
-      {scatter && ys.map((col, s) => drawRows.map((r, i) => Number.isFinite(x(i)) &&
-        <circle key={s + '-' + i} cx={x(i)} cy={y(Number(r[col]))} r="3.6" style={{fill: ink(s), opacity: .8}}/>))}
+      {/* A scatter series may leave cells empty (one row per observation of one series): those are not zero. chart.connect joins a series' points in row order. */}
+      {scatter && chart.connect && ys.map((col, s) => { const pts = drawRows.map((r, i) => blank(rows[i][col]) || !Number.isFinite(x(i)) || !Number.isFinite(Number(r[col])) ? null : `${x(i)},${y(Number(r[col]))}`).filter(Boolean);
+        return pts.length > 1 && <polyline key={'link' + s} points={pts.join(' ')} fill="none" strokeWidth="1.6" strokeLinejoin="round" style={{stroke: ink(s), opacity: .75}} pointerEvents="none"/>; })}
+      {scatter && ys.map((col, s) => drawRows.map((r, i) => Number.isFinite(x(i)) && !blank(rows[i][col]) && Number.isFinite(Number(r[col])) &&
+        <circle key={s + '-' + i} cx={x(i)} cy={y(Number(r[col]))} r={chart.connect ? 2.6 : 3.6} style={{fill: ink(s), opacity: .8}}/>))}
       {at !== null && !stacked && ys.map((col, s) => { const v = N(rows[at][col]); return Number.isFinite(v) &&
         <circle key={'h' + s} cx={chart.type === 'bar' ? L + band * at + band * .14 + Math.max(2, band * .72 / ys.length) * (s + .5) : x(at)} cy={y(v)} r="5.5" strokeWidth="2"
           style={{fill: ink(s), stroke: 'var(--surface)'}} pointerEvents="none"/>; })}
@@ -177,8 +203,12 @@ function CartesianChart({result: input, chart: spec}) {
       {yNames.map((name, s) => <span key={name}><i style={{background: ink(s)}}/>{name}<em>{typeof rows[at][ys[s]] === 'number' ? fullOf(rows[at][ys[s]], name) : full(rows[at][ys[s]])}</em></span>)}
       {y2Names.map((name, s) => <span key={name}><i style={{background: ink2(s)}}/>{name}<em>{full(rows[at][y2s[s]])}</em></span>)}
     </div>}</div>
-    <figcaption>{legend && yNames.map((name, s) => <span key={name}>{chart.dashed?.includes(name) ? <i className="dash" style={{borderColor: ink(s)}}/> : <i style={{background: ink(s)}}/>}{name}</span>)}
-      {y2Names.map((name, s) => <span key={name}><i className="dash" style={{borderColor: ink2(s)}}/>{name} (오른쪽 축)</span>)}
+    <figcaption>{legend && yNames.map((name, s) => { const mark = chart.dashed?.includes(name) ? <i className="dash" style={{borderColor: ink(s)}}/> : <i style={{background: ink(s)}}/>;
+        return onColor ? <LegendPick key={name} name={name} open={pick === name} own={Boolean(spec.colors?.[name])} onOpen={()=>setPick(pick === name ? null : name)} onClose={()=>setPick(null)} onColor={onColor}>{mark}{name}</LegendPick>
+          : <span key={name}>{mark}{name}</span>; })}
+      {y2Names.map((name, s) => { const mark = <i className="dash" style={{borderColor: ink2(s)}}/>;
+        return onColor ? <LegendPick key={name} name={name} open={pick === name} own={Boolean(spec.colors?.[name])} onOpen={()=>setPick(pick === name ? null : name)} onClose={()=>setPick(null)} onColor={onColor}>{mark}{name} (오른쪽 축)</LegendPick>
+          : <span key={name}>{mark}{name} (오른쪽 축)</span>; })}
       {bands.filter(b => b.label).map((b, k) => <span key={'band' + k}><i style={{background: ink(b.s), opacity: .3}}/>{b.label}</span>)}
       <small>{zoom ? `세로축 ${fmt(ticks[0])}부터(차이 확대) · ` : ''}{chart.x} · {rows.length}개{result.rows.length > rows.length ? ` (처음 ${rows.length}개)` : ''}{input.truncated ? ` · 결과 ${input.total ? input.total.toLocaleString('ko-KR') + '행' : '1,000행 이상'} 중 앞부분만 그림 — 차트용으로 집계해 달라고 요청하세요` : ''}</small></figcaption>
   </figure>;

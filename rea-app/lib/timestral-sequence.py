@@ -119,7 +119,8 @@ wins = sum(err[chosen][k].mean() < err[BASE][k].mean() for k in judge_keys)
 if chosen == BASE:
     passed, used = None, BASE
 else:
-    passed = score_judge[chosen] <= score_judge[BASE] * 0.9 and wins * 2 >= len(judge_keys)
+    wins = int(wins)
+    passed = bool(score_judge[chosen] <= score_judge[BASE] * 0.9 and wins * 2 >= len(judge_keys))   # plain bool: numpy's is not JSON
     used = chosen if passed else BASE
 label = lambda m: METHODS[m][0]
 

@@ -23,6 +23,7 @@ import {formatContribution} from '../lib/contribution-format.mjs';
 import ContextMeter, {contextLevel} from './ContextMeter';
 import Dashboard, {snapshot} from './Dashboard';
 import {Markdown} from './Markdown';
+import {clearUndo, dropUndo, pushUndo, rememberSaved, savedSignature, signature, toast, undoLast, work} from './work-state';
 
 // Centre of the workbench: ask in plain language → the chosen agent writes
 // SQL / Python steps → MadBI runs them here → chart, table and the agent's
@@ -54,42 +55,67 @@ export function EditableTitle({value, onSave, label = '제목', as:Tag = 'h2'}) 
   return <Tag className="editable-title is-editing"><input autoFocus aria-label={label} value={draft} maxLength={120} onChange={e=>setDraft(e.target.value)}
     onBlur={()=>done(true)} onKeyDown={e=>{ if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { e.preventDefault(); done(true); } if (e.key === 'Escape') done(false); }}/></Tag>;
 }
-// Notebook-wide switches kept on this Mac: hide every chart, hide the source preview table.
+// Notebook-wide switches kept on this Mac: hide every chart, every result table, the source preview table.
 function HideSwitches() {
-  const [off,setOff] = useState({charts:false, source:false});
-  useEffect(()=>{ try { setOff({charts:localStorage.getItem('madbi-hide-charts') === '1', source:localStorage.getItem('madbi-hide-source') === '1'}); } catch {} },[]);
-  useEffect(()=>{ document.body.classList.toggle('hide-charts', off.charts); document.body.classList.toggle('hide-source', off.source);
-    return ()=>{ document.body.classList.remove('hide-charts', 'hide-source'); }; },[off]);
+  const [off,setOff] = useState({charts:false, tables:false, source:false});
+  useEffect(()=>{ try { setOff({charts:localStorage.getItem('madbi-hide-charts') === '1', tables:localStorage.getItem('madbi-hide-tables') === '1', source:localStorage.getItem('madbi-hide-source') === '1'}); } catch {} },[]);
+  useEffect(()=>{ document.body.classList.toggle('hide-charts', off.charts); document.body.classList.toggle('hide-tables', off.tables); document.body.classList.toggle('hide-source', off.source);
+    return ()=>{ document.body.classList.remove('hide-charts', 'hide-tables', 'hide-source'); }; },[off]);
   const flip = key => setOff(o=>{ const next = {...o, [key]:!o[key]}; try { next[key] ? localStorage.setItem('madbi-hide-'+key, '1') : localStorage.removeItem('madbi-hide-'+key); } catch {} return next; });
   return <><button type="button" className="link small-link notebook-export" aria-pressed={off.charts} onClick={()=>flip('charts')}>{off.charts ? '차트 보이기' : '차트 숨기기'}</button>
+    <button type="button" className="link small-link notebook-export" aria-pressed={off.tables} title="셀마다 아래에 나오는 결과 표를 모두 숨깁니다(차트·해석은 그대로)" onClick={()=>flip('tables')}>{off.tables ? '결과 표 보이기' : '결과 표 숨기기'}</button>
     <button type="button" className="link small-link notebook-export" aria-pressed={off.source} onClick={()=>flip('source')}>{off.source ? '원본 표 보이기' : '원본 표 숨기기'}</button></>;
 }
-function Table({result, csvHref, extra, tones, totals, display, formatNumber:own}) {
+function Table({result, csvHref, extra, tones, totals, display, formatNumber:own, storeKey = null}) {
   // A column with its own format (table tools) is written that way; the rest follow Settings.
   const written = (v, j) => display?.[j] ? formatSpec(v, display[j]) : own ? own(v) : formatCell(v, result.columns[j]);
   const [sort,setSort] = useState(null);
+  // Column widths the user dragged (by column name); kept on this Mac per cell.
+  const [widths,setWidths] = useState({});
+  useEffect(()=>{ if (!storeKey) return; try { const saved = JSON.parse(window.localStorage.getItem('madbi-colw-' + storeKey) ?? 'null'); setWidths(saved && typeof saved === 'object' ? saved : {}); } catch { setWidths({}); } },[storeKey]);
+  const keep = next => { if (storeKey) try { Object.keys(next).length ? window.localStorage.setItem('madbi-colw-' + storeKey, JSON.stringify(next)) : window.localStorage.removeItem('madbi-colw-' + storeKey); } catch {} };
   if (!result?.columns?.length) return null;
+  const grip = (event, name) => { event.preventDefault(); event.stopPropagation();
+    const from = event.currentTarget.parentElement.getBoundingClientRect().width, start = event.clientX; let last = null;
+    const move = e => { const w = Math.max(44, Math.min(1200, Math.round(from + e.clientX - start))); setWidths(now => (last = {...now, [name]:w})); };
+    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); document.body.classList.remove('col-resizing'); if (last) keep(last); };
+    document.body.classList.add('col-resizing'); window.addEventListener('mousemove', move); window.addEventListener('mouseup', up); };
+  const fit = (event, name) => { event.stopPropagation(); setWidths(now => { const {[name]:_, ...rest} = now; keep(rest); return rest; }); };
+  const sized = j => { const w = widths[result.columns[j]]; return w ? {width:w, minWidth:w, maxWidth:w} : undefined; };
   const order = result.rows.map((_, i) => i);
   if (sort) order.sort((x, y) => sort.dir * compareCells(result.rows[x][sort.col], result.rows[y][sort.col]));
   const shownOrder = order.slice(0, 200);
   const rows = shownOrder.map(i => result.rows[i]);
   return <div className="grid result-table"><table>
-    <thead><tr>{result.columns.map((c,i)=><th key={c} className="sortable" title="눌러서 정렬"
+    <thead><tr>{result.columns.map((c,i)=><th key={c} className="sortable" title={c + ' · 눌러서 정렬'} style={sized(i)}
       aria-sort={sort?.col === i ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined}
       onClick={()=>setSort(s=>s?.col === i ? (s.dir === 1 ? {col:i, dir:-1} : null) : {col:i, dir:1})}>
-      {c}{sort?.col === i ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}</th>)}</tr></thead>
+      {c}{sort?.col === i ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}
+      <i className="col-grip" role="separator" aria-orientation="vertical" aria-label={c + ' 칸 너비 조절'} title="끌어서 칸 너비 조절 · 두 번 누르면 원래대로"
+        onMouseDown={e=>grip(e, c)} onClick={e=>e.stopPropagation()} onDoubleClick={e=>fit(e, c)}/></th>)}</tr></thead>
     <tbody>{rows.map((row,i)=><tr key={i}>{row.map((v,j)=>{ const t = tones?.[shownOrder[i]]?.[j];
-      return <td key={j} className={[typeof v === 'number' ? 'num' : '', t?.tone ? 'tone-' + t.tone : ''].join(' ').trim() || undefined} style={toneStyle(t)}>
-      {v === null ? <span className="null">NULL</span> : typeof v === 'number' ? written(v, j) : String(v).replace(/^(\d{4}-\d{2}-\d{2})[ T]00:00:00(?:\.0+)?$/, '$1')}</td>; })}</tr>)}</tbody>
-    {totals && <tfoot><tr>{totals.map((v,j)=><td key={j} className={v === null ? undefined : 'num'}>{v === null ? (j === 0 ? '합계' : '') : written(v, j)}</td>)}</tr></tfoot>}
-  </table><p className="result-foot"><small>{(result.rows.length > rows.length || result.truncated) ? `처음 ${rows.length}행만 표시 · 전체 ${result.truncated ? (result.total ? result.total.toLocaleString('ko-KR') + '행' : '1,000행 이상') : result.rows.length + '행'}` : `${result.rows.length}행`}{sort && result.truncated ? ` · 정렬은 화면에 받은 ${result.rows.length.toLocaleString('ko-KR')}행 기준(전체 정렬은 에이전트에게 요청)` : ''}</small>
+      const text = v === null ? null : typeof v === 'number' ? written(v, j) : String(v).replace(/^(\d{4}-\d{2}-\d{2})[ T]00:00:00(?:\.0+)?$/, '$1');
+      return <td key={j} className={[typeof v === 'number' ? 'num' : '', t?.tone ? 'tone-' + t.tone : ''].join(' ').trim() || undefined} style={{...toneStyle(t), ...sized(j)}}
+        title={typeof v === 'string' && v.length > 18 ? v.slice(0, 600) : undefined}>
+      {v === null ? <span className="null">NULL</span> : text}</td>; })}</tr>)}</tbody>
+    {totals && <tfoot><tr>{totals.map((v,j)=><td key={j} className={v === null ? undefined : 'num'} style={sized(j)}>{v === null ? (j === 0 ? '합계' : '') : written(v, j)}</td>)}</tr></tfoot>}
+  </table><p className="result-foot"><small>{(result.rows.length > rows.length || result.truncated) ? `처음 ${rows.length}행만 표시 · 전체 ${result.truncated ? (result.total ? result.total.toLocaleString('ko-KR') + '행' : '1,000행 이상') : result.rows.length + '행'}` : `${result.rows.length}행`}{sort && result.truncated ? ` · 정렬은 화면에 받은 ${result.rows.length.toLocaleString('ko-KR')}행 기준(전체 정렬은 에이전트에게 요청)` : ''}{result.columns.length > 1 ? ' · 칸 경계를 끌어 너비 조절' : ''}</small>
     <span className="result-actions">{extra}{csvHref && <a className="small-link" download href={csvHref} title="이 셀을 다시 계산해 전체 결과(최대 30만 행)를 CSV로 저장합니다">결과 CSV로 저장</a>}</span></p></div>;
 }
 
 // A cell's result with its table tools applied (pivot, calculated columns, formatting, totals).
 function CellTable({run, analysisId, onUpdate}) {
   const shown = useMemo(()=>applyTableView(run.result, run.tableView), [run.result, run.tableView]);
-  return <><Table result={{...run.result, columns:shown.columns, rows:shown.rows}} tones={shown.tones} totals={shown.totals} display={shown.display}
+  // Each cell's own switch, right where the table is (kept on this Mac). The tab bar's switch hides every table at once.
+  const key = 'madbi-hide-table-' + run.id;
+  const [hidden,setHidden] = useState(false);
+  useEffect(()=>{ try { setHidden(localStorage.getItem(key) === '1'); } catch {} },[key]);
+  const flip = () => setHidden(h=>{ try { h ? localStorage.removeItem(key) : localStorage.setItem(key, '1'); } catch {} return !h; });
+  const count = run.result.truncated && run.result.total ? run.result.total : run.result.rows.length;
+  const toggle = run.result.columns.length > 0 && <button type="button" className="link small-link cell-table-toggle" aria-expanded={!hidden} onClick={flip}>
+    {hidden ? `▸ 결과 표 보기 (${count.toLocaleString('ko-KR')}행)` : '▾ 결과 표 숨기기'}</button>;
+  if (hidden) return toggle;
+  return <>{toggle}<Table storeKey={run.id} result={{...run.result, columns:shown.columns, rows:shown.rows}} tones={shown.tones} totals={shown.totals} display={shown.display}
       csvHref={run.steps?.length ? `/api/analyses/${analysisId}/exports/cell-${run.id}.csv` : null}
       extra={run.steps?.length && run.result.columns.length ? <SaveAsSource analysisId={analysisId} run={run}/> : null}/>
     {run.result.columns.length > 0 && <TableTools analysisId={analysisId} run={run} shown={shown} onUpdate={onUpdate}/>}</>;
@@ -150,7 +176,10 @@ function notebookPage(title, {hideCode = false} = {}) {
     const live = [...card.querySelectorAll('textarea')];
     [...copy.querySelectorAll('textarea')].forEach((box, i) => { const pre = document.createElement('pre'); pre.className = 'export-code'; pre.textContent = live[i]?.value ?? box.value; box.replaceWith(pre); });
     copy.querySelectorAll('details').forEach(d => d.setAttribute('open', ''));
-    copy.querySelectorAll('button, select, input, .run-actions, .suggestions, .chart-editor, .result-actions, .undo-bar, .manual-cell, .code-exports, .code-note, .table-tools, .revise-form, .pending-change, .code-help, a[href^="/api/"], [role=alert]').forEach(n => n.remove());
+    // Legend entries are buttons on screen (they open the colour list): keep their mark and name as plain text.
+    copy.querySelectorAll('.legend-pop').forEach(n => n.remove());
+    copy.querySelectorAll('.legend-button').forEach(b => { const s = document.createElement('span'); s.className = 'legend-static'; s.append(...b.childNodes); b.replaceWith(s); });
+    copy.querySelectorAll('button, select, input, .run-actions, .suggestions, .chart-editor, .result-actions, .undo-bar, .manual-cell, .code-exports, .code-note, .table-tools, .revise-form, .pending-change, .code-help, .col-grip, .legend-pop, a[href^="/api/"], [role=alert]').forEach(n => n.remove());
     if (hideCode) copy.querySelectorAll('.code-steps, .export-code, .code-step').forEach(n => n.remove());
     page.appendChild(copy);
   }
@@ -314,7 +343,9 @@ function ChartEditor({run, analysisId, onUpdate}) {
   async function save(next) {
     setError('');
     setBusy(true);
-    try { onUpdate(await json(`/api/analyses/${analysisId}/ai-runs/${run.id}/chart`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({chart:next})})); }
+    const before = run.chart ?? {type:'none', x:'', y:[]};
+    const put = chart => json(`/api/analyses/${analysisId}/ai-runs/${run.id}/chart`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({chart})});
+    try { onUpdate(await put(next)); pushUndo('차트 바꾸기', async()=>onUpdate(await put(before))); }
     catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -660,7 +691,29 @@ function originOf(run, runs) {
   const at = runs.findIndex(r=>r.id === from.id); if (at < 0) return 'gone';
   return {number: at + 1, changed: (runs[at].recomputedAt ?? 0) > run.createdAt};
 }
-function CustomSpecialist({run, origin}) {
+// Colours picked from a chart's legend: saved for that chart only, and ⌘Z puts the previous colours back.
+// index = which chart of a specialist result (null: the cell's own chart).
+function useRecolor(analysisId, run, onUpdate, index = null) {
+  const timer = useRef(null), latest = useRef(run); latest.current = run;
+  return (name, hex, live = false) => {
+    const put = body => json(`/api/analyses/${analysisId}/ai-runs/${run.id}/chart`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const apply = async () => {
+      const now = latest.current, chart = index === null ? now.chart : now.specialistResult?.charts?.[index]?.chart; if (!chart) return;
+      const before = chart.colors ?? null, colors = {...(before ?? {})}; if (hex) colors[name] = hex; else delete colors[name];
+      const {colors:_, ...rest} = chart;
+      const body = c => index === null ? {chart: c ? {...rest, colors:c} : rest} : {specialistChart:index, colors:c};
+      try { onUpdate(await put(body(Object.keys(colors).length ? colors : null)));
+        pushUndo(`‘${name}’ 색 바꾸기`, async()=>onUpdate(await put(body(before)))); }
+      catch (e) { toast(e.message || '색을 저장하지 못했습니다'); } };
+    clearTimeout(timer.current);
+    if (live) timer.current = setTimeout(apply, 500); else apply();
+  };
+}
+function SpecialistFigure({run, index, figure, analysisId, onUpdate}) {
+  const recolor = useRecolor(analysisId, run, onUpdate, index);
+  return <figure className="custom-chart"><figcaption>{figure.title}</figcaption><ResultChart result={{columns:figure.columns, rows:figure.rows}} chart={figure.chart} onColor={analysisId && onUpdate ? recolor : null}/></figure>;
+}
+function CustomSpecialist({run, origin, analysisId, onUpdate}) {
   const r = run.specialistResult;
   const [code,setCode] = useState(null);
   return <section className="specialist-card custom-specialist" aria-label={'전문 에이전트 ' + r.name}>
@@ -673,7 +726,7 @@ function CustomSpecialist({run, origin}) {
     {Object.keys(r.inputs).length > 0 && <details className="custom-notes custom-input-list"><summary>입력 {Object.keys(r.inputs).length}개 보기</summary>
       <p><small>{Object.entries(r.inputs).map(([k,v])=>`${k}=${Array.isArray(v) ? (v.length ? v.join(',') : '전부') : v}`).join(' · ')}</small></p></details>}
     {r.stats.length > 0 && <div className="stats">{r.stats.map((s,i)=><Stat key={i} strong={i === 0} label={s.label} value={s.value} note={s.note}/>)}</div>}
-    {r.charts.map((c,i)=><figure key={i} className="custom-chart"><figcaption>{c.title}</figcaption><ResultChart result={{columns:c.columns, rows:c.rows}} chart={c.chart}/></figure>)}
+    {r.charts.map((c,i)=><SpecialistFigure key={i} run={run} index={i} figure={c} analysisId={analysisId} onUpdate={onUpdate}/>)}
     {r.experience > 0 && <p className="custom-inputs"><small>이 실행을 경험에 더했습니다 · 이 Mac에서 쌓인 경험 {r.experience}건(다음 실행부터 참고)</small></p>}
     {run.specialistAnswer && <div className="run-answer"><Answer text={run.specialistAnswer}/></div>}
     {r.tables.slice(1).map((t,i)=><div key={i}><h4>{t.title}</h4><Table result={{columns:t.columns, rows:t.rows}}/></div>)}
@@ -1147,19 +1200,66 @@ function NoteCard({run, number, analysisId, onUpdate, onMove, onDelete, first, l
 
 // The custom specialists (MAD family), loaded once for every cell's picker.
 let customModelsLoaded = null;
+// The workbench (bottom bar) edits the picked cell: the request goes to the cell's own agent as a revision,
+// shown in the cell as a proposal to apply or cancel (the cell is unchanged until applied).
+function WorkbenchEdit({run, number, analysisId, setting, onUpdate, onClear}) {
+  const [text,setText] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  const box = useRef(null);
+  useEffect(()=>{ setText(''); setError(''); box.current?.focus(); },[run.id]);
+  const label = `셀 ${String(number).padStart(2,'0')} · ${run.title}`;
+  const show = sel => document.querySelector(`#ai-run-${run.id} ${sel}`)?.scrollIntoView({block:'center', behavior:'smooth'});
+  const editable = !run.custom && run.kind !== 'note' && run.steps?.length > 0;
+  async function send(event) {
+    event.preventDefault();
+    if (!text.trim() || busy || !editable) return;
+    setBusy(true); setError('');
+    try {
+      const level = {low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max'}[setting?.effort];
+      const model = run.agent === 'antigravity' ? (setting?.model ? (level ? `${setting.model} (${level})` : setting.model) : undefined) : setting?.model;
+      const response = await fetch(`/api/analyses/${analysisId}/ai-runs/${run.id}/revise`,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({instruction:text, model, effort:run.agent === 'antigravity' ? undefined : setting?.effort})});
+      const lines = (await response.text()).split('\n').map(l=>{ try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+      const done = lines.find(e=>e.type === 'run'), failed = lines.find(e=>e.type === 'error');
+      if (!done) throw Error(failed?.message || '수정하지 못했습니다.');
+      onUpdate(done.run); setText(''); setTimeout(()=>show('.pending-change'), 120);
+    } catch (failure) { setError(failure.message); }
+    finally { setBusy(false); }
+  }
+  return <div className="workbench-edit">
+    <div className="workbench-target"><Icon name="pencil" size={14}/><b>{label}</b> 수정 중
+      <button type="button" className="link small-link" onClick={()=>show('h2')}>셀로 가기</button>
+      <button type="button" className="link small-link" aria-label="선택 해제" title="선택 해제 (Esc)" onClick={onClear}>선택 해제</button></div>
+    {!editable ? <p className="workbench-note"><small>{run.custom ? '전문 에이전트 셀은 여기서 고칠 수 없습니다. 셀의 ‘입력’을 바꿔 다시 실행해 주세요.' : '코드가 있는 분석 셀만 고칠 수 있습니다.'}</small></p>
+      : run.pending ? <p className="workbench-note"><small>이 셀에 적용 전 제안이 있습니다.</small> <button type="button" className="small" onClick={()=>show('.pending-change')}>제안 보러 가기</button></p>
+      : <div className="workbench-form">{/* inside the composer's own form: no nested form, Enter sends */}
+        <input ref={box} value={text} disabled={busy} maxLength={2000} onChange={e=>setText(e.target.value)}
+          onKeyDown={e=>{ if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') send(e); if (e.key === 'Escape' && !text) onClear(); }}
+          placeholder="이 셀을 어떻게 바꿀까요? 예: 막대 차트로, 2026년만, 상위 5개만"/>
+        <button type="button" className="primary" disabled={busy || !text.trim()} onClick={send}>{busy ? '고치는 중…' : '이 셀 수정'}</button>
+      </div>}
+    {busy && <small className="typing">{AGENT_NAMES[run.agent] ?? '에이전트'}가 이 셀을 고치는 중… 끝나면 셀에 ‘제안된 변경’이 나옵니다(적용 전에는 그대로).</small>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
 function useCustomModels() {
   const [list,setList] = useState([]);
   useEffect(()=>{ customModelsLoaded ??= json('/api/specialists').then(r=>r.custom ?? []).catch(()=>[]); customModelsLoaded.then(setList); },[]);
   return list;
 }
-function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove, onDelete, first, last, setting, onBoard, onToggleBoard, onSuggest, onMetric, origin}) {
+function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove, onDelete, first, last, setting, onBoard, onToggleBoard, onSuggest, onMetric, origin, selected = false, onSelect = null}) {
   const customModels = useCustomModels();
+  const recolor = useRecolor(analysisId, run, onUpdate);
   const [pickError,setPickError] = useState('');
   // Folding hides the body (chart, table, answer, code) and keeps the title row.
   const [folded,setFolded] = useState(false);
   useEffect(()=>{ const all = e => setFolded(Boolean(e.detail?.folded)); window.addEventListener('madbi:fold-all', all); return ()=>window.removeEventListener('madbi:fold-all', all); },[]);
   const failed = run.outputs?.find(o=>!o.ok);
-  return <article className={'run-card' + (folded ? ' is-folded' : '') + (run.custom || run.specialistResult ? ' is-specialist' : '')} id={'ai-run-'+run.id}>
+  // A click on the card (not on its buttons, fields or links) picks it for editing in the workbench below.
+  const pick = e => { if (!onSelect || e.target.closest('button, input, select, textarea, a, summary, label, [contenteditable="true"], .chart-tip')) return; onSelect(run.id); };
+  return <article className={'run-card' + (folded ? ' is-folded' : '') + (run.custom || run.specialistResult ? ' is-specialist' : '') + (selected ? ' is-selected' : '')} id={'ai-run-'+run.id} onClick={pick}>
     <p className="run-caption">셀 {String(number).padStart(2,'0')} · {run.question}</p>
     <EditableTitle value={run.title} label="셀 제목" onSave={title=>window.dispatchEvent(new CustomEvent('madbi:rename-cell',{detail:{id:run.id, title}}))}/>
     <p className="run-meta">{run.custom ? <><Icon name="layers" size={14}/> 전문 에이전트</> : run.manual ? <><Icon name="pencil" size={14}/> 직접 작성</> : <><AgentMark id={run.agent} size={14}/> {AGENT_NAMES[run.agent]}{run.model ? ' · ' + run.model : ''}</>} · 원본 {run.rows.toLocaleString('ko-KR')}행
@@ -1195,8 +1295,8 @@ function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove
       ? <button type="button" className="link" key={w.slug} onClick={()=>onOpenWiki?.(w.slug)}>{w.title}</button>
       : <span key={'ref' + i} title={`참고 볼트 ‘${w.vault ?? ''}’의 노트(읽기 전용)`}>{w.title} <i>({w.vault})</i>{' '}</span>)}</small></p>}
     {failed && <p role="alert">{failed.index + 1}단계 실행 실패: {failed.error}</p>}
-    {run.specialistResult?.kind === 'custom' && <CustomSpecialist run={run} origin={origin}/>}
-    {run.result && <ResultChart result={run.result} chart={run.chart} formats={formatsOf(run.tableView)}/>}
+    {run.specialistResult?.kind === 'custom' && <CustomSpecialist run={run} origin={origin} analysisId={analysisId} onUpdate={onUpdate}/>}
+    {run.result && <ResultChart result={run.result} chart={run.chart} formats={formatsOf(run.tableView)} onColor={recolor}/>}
     {run.result?.columns?.length > 0 && <ChartEditor run={run} analysisId={analysisId} onUpdate={onUpdate}/>}
     {run.result && <CellTable run={run} analysisId={analysisId} onUpdate={onUpdate}/>}
     {run.roundCopy && !run.answer && <p className="run-note"><small>이전 회차 해석은 옮기지 않음 · 필요하면 ‘에이전트에게 수정 요청’</small></p>}
@@ -1227,6 +1327,13 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
   const [allFolded,setAllFolded] = useState(false);
   const [runs,setRuns] = useState([]);
   const [loaded,setLoaded] = useState(false);
+  // The cell picked for editing in the workbench (by clicking it here or in the left list). Esc lets go.
+  const [selected,setSelected] = useState(null);
+  useEffect(()=>{ setSelected(null); },[analysisId]);
+  useEffect(()=>{ const pick = e => { if (e.detail?.id) setSelected(e.detail.id); };
+    const key = e => { if (e.key === 'Escape' && !e.target?.closest?.('input, textarea, select, [role=dialog]')) setSelected(null); };
+    window.addEventListener('madbi:select-cell', pick); window.addEventListener('keydown', key);
+    return ()=>{ window.removeEventListener('madbi:select-cell', pick); window.removeEventListener('keydown', key); }; },[]);
   useEffect(()=>{
     if (!loaded) return;
     const params = new URLSearchParams(location.search);
@@ -1494,20 +1601,26 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
   // The left list asks for these: a new order after a drag, a new title after a double click.
   useEffect(()=>{
     const order = e => { const ids = e.detail?.ids; if (!Array.isArray(ids)) return;
-      setRuns(list=>{ const by = new Map(list.map(r=>[r.id, r])); const next = ids.map(id=>by.get(id)).filter(Boolean);
-        if (next.length !== list.length) return list;
-        fetch(`/api/analyses/${analysisId}/ai-runs/order`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:next.map(r=>r.id)})}).catch(()=>{});
-        return next; }); };
+      const before = runsRef.current.map(r=>r.id);
+      if (ids.length !== before.length || ids.some(id=>!before.includes(id)) || ids.every((id,i)=>id === before[i])) return;
+      placeRef.current(ids); pushUndo('셀 순서 바꾸기', async()=>placeRef.current(before)); };
+    const name = (id, title) => { setRuns(list=>list.map(r=>r.id === id ? {...r, title} : r));
+      return fetch(`/api/analyses/${analysisId}/ai-runs/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({title})}).catch(()=>{}); };
     const rename = e => { const {id, title} = e.detail ?? {}; const text = String(title ?? '').trim(); if (!id || !text) return;
-      setRuns(list=>list.map(r=>r.id === id ? {...r, title:text} : r));
-      fetch(`/api/analyses/${analysisId}/ai-runs/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:text})}).catch(()=>{}); };
+      const before = runsRef.current.find(r=>r.id === id)?.title;
+      name(id, text); if (before && before !== text) pushUndo('셀 이름 바꾸기', async()=>name(id, before)); };
     window.addEventListener('madbi:order-cells', order); window.addEventListener('madbi:rename-cell', rename);
     return ()=>{ window.removeEventListener('madbi:order-cells', order); window.removeEventListener('madbi:rename-cell', rename); };
   },[analysisId]);
+  // Put the cells in this order (ids), on screen and on disk.
+  function place(ids) {
+    setRuns(list=>{ const by = new Map(list.map(r=>[r.id, r])); const next = ids.map(id=>by.get(id)).filter(Boolean); return next.length === list.length ? next : list; });
+    return fetch(`/api/analyses/${analysisId}/ai-runs/order`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})}).catch(()=>{});
+  }
+  const placeRef = useRef(null); placeRef.current = place;
   function move(index, step) {
-    const next = [...runs]; const [item] = next.splice(index, 1); next.splice(index + step, 0, item);
-    setRuns(next);
-    fetch(`/api/analyses/${analysisId}/ai-runs/order`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:next.map(r=>r.id)})}).catch(()=>{});
+    const before = runs.map(r=>r.id), ids = [...before]; const [item] = ids.splice(index, 1); ids.splice(index + step, 0, item);
+    place(ids); pushUndo('셀 순서 바꾸기', async()=>placeRef.current(before));
   }
   // window.confirm does not open in the Mac app's web view, so deletion is
   // immediate but undoable (the cell moves to trash/ on disk).
@@ -1517,11 +1630,16 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
     if (!res?.ok) { setError('셀을 지우지 못했습니다.'); return; }
     setRuns(r=>r.filter(x=>x.id !== run.id));
     setUndo({run, at:Date.now()});
+    pushUndo(`‘${String(run.title ?? '').slice(0, 30)}’ 셀 삭제`, async()=>{ setUndo(now=>now?.run.id === run.id ? null : now); await bringBack(run); }, 'delete:' + run.id);
+  }
+  async function bringBack(target) {
+    await json(`/api/analyses/${analysisId}/ai-runs/${target.id}/restore`,{method:'POST'}); setRuns(await json(`/api/analyses/${analysisId}/ai-runs`));
   }
   async function restore() {
     const target = undo?.run; setUndo(null);
     if (!target) return;
-    try { await json(`/api/analyses/${analysisId}/ai-runs/${target.id}/restore`,{method:'POST'}); setRuns(await json(`/api/analyses/${analysisId}/ai-runs`)); }
+    dropUndo('delete:' + target.id);   // the bar and ⌘Z take back the same deletion once
+    try { await bringBack(target); }
     catch (e) { setError(e.message); }
   }
   useEffect(()=>{ if (!undo) return; const t = setTimeout(()=>setUndo(null), 20000); return ()=>clearTimeout(t); },[undo]);
@@ -1530,6 +1648,38 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
   const runsRef = useRef(runs); runsRef.current = runs;
   useEffect(()=>{ const gone = e => { const run = runsRef.current.find(r=>r.id === e.detail?.id); if (run) removeRef.current(run); };
     window.addEventListener('madbi:delete-cell', gone); return ()=>window.removeEventListener('madbi:delete-cell', gone); },[]);
+  // ⌘S saves the notebook as a version (cells are kept on disk as they are made; a version is a point to come back to).
+  // ⌘Z takes back the last change made on this screen: a deleted cell, a new name or order, a chart or colour change.
+  const [toastText,setToastText] = useState('');
+  useEffect(()=>{ let t; const show = e => { setToastText(e.detail?.text ?? ''); clearTimeout(t); t = setTimeout(()=>setToastText(''), 3600); };
+    window.addEventListener('madbi:toast', show); return ()=>{ window.removeEventListener('madbi:toast', show); clearTimeout(t); }; },[]);
+  const sig = useMemo(()=>signature(runs),[runs]);
+  const [saved,setSaved] = useState(null);   // {id, sig}: the notebook as it was last saved (or first opened)
+  useEffect(()=>{ clearUndo(); },[analysisId]);
+  useEffect(()=>{ if (!loaded || saved?.id === analysisId) return;
+    const kept = savedSignature(analysisId); if (kept === null) rememberSaved(analysisId, sig);
+    setSaved({id:analysisId, sig:kept ?? sig}); },[loaded, analysisId, sig, saved]);
+  const dirty = loaded && saved?.id === analysisId && saved.sig !== sig;
+  const saving = useRef(false);
+  async function saveNow() {
+    if (saving.current) return false;
+    saving.current = true;
+    try {
+      const stamp = new Date().toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+      const made = await json(`/api/analyses/${analysisId}/snapshots`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create', name:'저장 · ' + stamp})});
+      const now = signature(runsRef.current); rememberSaved(analysisId, now); setSaved({id:analysisId, sig:now});
+      toast(`저장했습니다 · 버전 ‘${made.name}’ · 셀 ${made.cells}개`); return true;
+    } catch (e) { toast(e.message || '저장하지 못했습니다'); return false; }
+    finally { saving.current = false; }
+  }
+  const saveRef = useRef(null); saveRef.current = saveNow;
+  useEffect(()=>{ work.analysisId = analysisId; work.dirty = dirty; work.save = ()=>saveRef.current(); },[analysisId, dirty]);
+  useEffect(()=>()=>{ work.analysisId = null; work.dirty = false; work.save = null; },[]);
+  useEffect(()=>{ const key = e => { if (!e.metaKey || e.altKey || e.ctrlKey) return;
+      if (e.code === 'KeyS' && !e.shiftKey) { e.preventDefault(); saveRef.current(); return; }
+      // In a text box ⌘Z stays the box's own undo.
+      if (e.code === 'KeyZ' && !e.shiftKey) { const t = e.target; if (t?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName ?? '')) return; e.preventDefault(); undoLast(); } };
+    window.addEventListener('keydown', key); return ()=>window.removeEventListener('keydown', key); },[]);
   // The session the next request would continue, and how full it is.
   const session = runs.filter(r=>r.agent === agent && r.session).at(-1);
   const level = contextLevel(session?.context);
@@ -1540,6 +1690,8 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
     {view === 'notebook' && <button type="button" className="link small-link notebook-export" onClick={()=>{ const next = !allFolded; setAllFolded(next);
       window.dispatchEvent(new CustomEvent('madbi:fold-all',{detail:{folded:next}})); }}>{allFolded ? '모두 펼치기' : '모두 접기'}</button>}
     {view === 'notebook' && <HideSwitches/>}
+    <button type="button" className={'link small-link save-now' + (dirty ? ' is-dirty' : '')} onClick={saveNow}
+      title={(dirty ? '저장하지 않은 변경이 있습니다 · ' : '') + '지금 상태를 버전으로 저장 (⌘S) · 셀과 결과는 저장하지 않아도 이 Mac에 보관됩니다 · ⌘Z: 방금 한 작업 되돌리기'}>{dirty ? '저장 ⌘S' : '저장됨'}</button>
     <Snapshots analysisId={analysisId}/>
     <details className="export-menu"><summary>내보내기 <Icon name="chevron-down" size={14}/></summary><div className="export-menu-list">
       {view === 'notebook' ? <><NotebookHtml analysisId={analysisId} title={sourceName ? sourceName + ' 분석 노트북' : '분석 노트북'}/>
@@ -1581,6 +1733,7 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
     <SourceFilters compact analysisId={analysisId} onRecomputed={setRuns}/>
     <DataHealth analysisId={analysisId}/>
     <Tables analysisId={analysisId}/>
+    {toastText && <div className="work-toast" role="status">{toastText}</div>}
     {undo && <div className="undo-bar" role="status">‘{undo.run.title}’ 셀을 지웠습니다.
       <button type="button" className="small" onClick={restore}>되돌리기</button>
       <button type="button" className="link" aria-label="알림 닫기" onClick={()=>setUndo(null)}>닫기</button></div>}
@@ -1590,7 +1743,7 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
       first={i === 0} last={i === runs.length - 1} onMove={step=>move(i, step)} onDelete={()=>remove(run)}/> : <RunCard key={run.id} run={run} number={i+1} columns={columns} analysisId={analysisId} onUpdate={update} onOpenWiki={onOpenWiki}
       first={i === 0} last={i === runs.length - 1} onMove={step=>move(i, step)} onDelete={()=>remove(run)} setting={prefs[run.agent]} origin={originOf(run, runs)}
       onMetric={metricFromCell} onBoard={board.has(run.id)} onToggleBoard={()=>toggleBoard(run.id)}
-      onSuggest={progress ? null : toChat}/>)}
+      onSuggest={progress ? null : toChat} selected={selected === run.id} onSelect={id=>setSelected(s=>s === id ? s : id)}/>)}
     {progress && <div className="run-card is-running">
       <p className="run-caption">셀 {String(runs.length+1).padStart(2,'0')} · {progress.explore ? '자동 탐색' : (progress.question ?? question)}</p>
       <h2>{progress.plan?.title ?? (progress.explore ? '자동 탐색 중…' : '분석 중…')}</h2>
@@ -1620,6 +1773,8 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
       // Opens when clicked or focused, not on hover: growing under a passing pointer put other buttons where the click was aimed.
       onMouseLeave={e=>{ if (!e.currentTarget.contains(document.activeElement)) setComposerOpen(false); }}
       onFocus={()=>setComposerOpen(true)} onBlur={e=>{ if (!e.currentTarget.matches(':hover')) setComposerOpen(false); }}>
+      {!tutor && (()=>{ const i = runs.findIndex(r=>r.id === selected); return i >= 0 && runs[i].kind !== 'note' &&
+        <WorkbenchEdit run={runs[i]} number={i + 1} analysisId={analysisId} setting={prefs[runs[i].agent] ?? {}} onUpdate={update} onClear={()=>setSelected(null)}/>; })()}
       {tutor && <textarea value={learningInput} rows={2} maxLength={2000} disabled={Boolean(progress) || tutorBusy}
         placeholder="학습 목표나 직접 시도한 내용을 적어 주세요"
         onChange={e=>setLearningInput(e.target.value)}
@@ -1634,7 +1789,7 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
           <option value="">기본 모델</option>{modelList.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>}
         {effortList.length > 0 && <select className="composer-model" aria-label="추론 강도" title="추론 강도" value={effortList.includes(setting.effort) ? setting.effort : chosenModel[3]} disabled={Boolean(progress) || tutorBusy}
           onChange={e=>changeSetting({effort:e.target.value})}>{effortList.map(v=><option key={v} value={v}>추론 {EFFORT_LABEL[v]}</option>)}</select>}
-        <small className="composer-hint" title="코드 도우미·자동 탐색·튜터가 쓰는 에이전트입니다">{tutor ? `${AGENT_NAMES[agent]} · ⌘↵ 보내기` : '코드 작업대'}</small>
+        <small className="composer-hint" title="코드 도우미·자동 탐색·튜터가 쓰는 에이전트입니다">{tutor ? `${AGENT_NAMES[agent]} · ⌘↵ 보내기` : selected ? '코드 작업대' : '코드 작업대 · 셀을 누르면 여기서 그 셀을 고칠 수 있어요'}</small>
         <label className="tutor-toggle"><input type="checkbox" checked={tutor} disabled={Boolean(progress) || tutorBusy}
           onChange={e=>{ setTutor(e.target.checked); setError(''); }}/> 튜터 모드</label>
         {!tutor && <>

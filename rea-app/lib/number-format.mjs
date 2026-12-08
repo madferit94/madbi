@@ -35,7 +35,10 @@ export const formatNumber = (v, fallback = 4) => grouped(upTo(fallback)).format(
 // A table cell: a year in a year-like column (season, year, 연도, 시즌 …) is a label, so no thousands separator (2026, not 2,026).
 const YEAR_COLUMN = /(^|[^a-z])(year|yr|season)([^a-z]|$)|연도|년도|시즌|^년$|^해$/i;
 export const isYearCell = (v, column) => Number.isInteger(v) && v >= 1000 && v <= 2999 && typeof column === 'string' && YEAR_COLUMN.test(column);
-export const formatCell = (v, column, fallback = 4) => isYearCell(v, column) ? String(v) : formatNumber(v, fallback);
+// An identifier (race_key, order_id, 번호 …) is a label too: 9693, not 9,693.
+const ID_COLUMN = /(^|[_\s])(key|id|code)$|^(key|id|code)$|번호$|코드$|아이디$/i;
+export const isIdCell = (v, column) => Number.isInteger(v) && typeof column === 'string' && ID_COLUMN.test(column);
+export const formatCell = (v, column, fallback = 4) => isYearCell(v, column) || isIdCell(v, column) ? String(v) : formatNumber(v, fallback);
 // Screens with their own precision (statistics tables, round comparison): that precision while
 // Settings says 자동, the chosen number of decimals otherwise (exact: always that many digits).
 export const formatWith = (v, auto, exact = false) => grouped(prefs.decimals === 'auto' ? auto

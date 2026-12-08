@@ -23,7 +23,13 @@ export function niceTicks(min, max, count = 5, minStep = 0) {
 }
 // Axis ticks (the shortening style comes from Settings). Values drawn on marks use useLabels().
 export const fmt = formatAxis;
-const short = v => { const s = String(v ?? ''); return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(5, 10).replace('-', '/') : s.length > 10 ? s.slice(0, 9) + '…' : s; };
+// An axis label keeps as much text as fits the space it has (few wide categories show their whole name); dates read MM/DD.
+const textWidth = (s, size) => [...s].reduce((w, c) => w + (c.charCodeAt(0) > 0x2e80 ? 1 : .62) * size, 0);
+const short = (v, room = 0, size = 12) => { const s = String(v ?? '');
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(5, 10).replace('-', '/');
+  if (s.length <= 10 || textWidth(s, size) <= room) return s;
+  let out = [...s]; while (out.length > 9 && textWidth(out.join('') + '…', size) > Math.max(room, textWidth(s.slice(0, 9) + '…', size))) out.pop();
+  return out.join('') + '…'; };
 
 export function Frame({ticks, y, children, labels, x, caption, right, onMove, onLeave, left = L, formatTick = fmt, interactive = false}) {
   // The drawing scales with its box, and so would its text: in a narrow column axis text is drawn larger (and sparser)
@@ -40,7 +46,7 @@ export function Frame({ticks, y, children, labels, x, caption, right, onMove, on
       {rows.includes(t) && <text x={left - 8} y={y(t) + 4} textAnchor="end" fontSize={size}>{formatTick(t)}</text>}</g>)}
     {right && right.ticks.map(t => <text key={'r' + t} x={W - 2} y={right.y(t) + 4} textAnchor="end" fontSize="11" style={{fill: PALETTE[3]}}>{fmt(t)}</text>)}
     {children}
-    {labels.map((label, i) => i % every === 0 && <text key={i} className="axis-x" x={x(i)} y={H - B + 20} textAnchor="middle" fontSize={size}>{short(label)}</text>)}
+    {labels.map((label, i) => i % every === 0 && <text key={i} className="axis-x" x={x(i)} y={H - B + 20} textAnchor="middle" fontSize={size}>{short(label, (W - left - R) / Math.max(1, labels.length) * every - 8, size)}</text>)}
   </svg>;
 }
 

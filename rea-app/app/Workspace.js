@@ -8,6 +8,7 @@ import SourceColumnUnits from './SourceColumnUnits';
 import TimeSeriesRequests from './TimeSeriesRequests';
 import TextCells from './TextCells';
 import { useRouter } from 'next/navigation';
+import { pushUndo, work } from './work-state';
 import { sources } from '../lib/sources';
 import { checkForecastDraft, isForecastTarget } from '../lib/local-forecast-draft.mjs';
 
@@ -59,8 +60,9 @@ function AnalysisName({id, fallback}) {
   const [draft,setDraft] = useState(null);
   useEffect(()=>{ fetch(`/api/analyses/${id}/title`,{cache:'no-store'}).then(r=>r.ok ? r.json() : null).then(b=>setTitle(b?.title ?? '')).catch(()=>{}); },[id]);
   const done = keep => { const text = (draft ?? '').replace(/\s+/g, ' ').trim().slice(0, 80); setDraft(null); if (!keep || text === (title || fallback)) return;
-    const next = text === fallback ? '' : text; setTitle(next);
-    fetch(`/api/analyses/${id}/title`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:next})}).catch(()=>{}); };
+    const next = text === fallback ? '' : text, before = title;
+    const put = value => { setTitle(value); return fetch(`/api/analyses/${id}/title`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:value})}).catch(()=>{}); };
+    put(next); pushUndo('분석 이름 바꾸기', async()=>put(before)); };
   if (draft !== null) return <input className="crumb-rename" autoFocus aria-label="분석 이름" value={draft} maxLength={80} onChange={e=>setDraft(e.target.value)} onBlur={()=>done(true)}
     onKeyDown={e=>{ if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') done(false); }}/>;
   return <span className="crumb-name" title={(title ? '원본 파일: ' + fallback + ' · ' : '') + '두 번 눌러 이름 바꾸기 (비우면 파일 이름으로)'} onDoubleClick={()=>setDraft(title || fallback)}>{title || fallback}</span>;
@@ -97,7 +99,7 @@ function CellRail({source, cells, runs, onResize}) {
             onKeyDown={e=>{ if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') setEditing(null); }}/> :
         <a href={'#ai-run-'+run.id} aria-current={current===run.id || undefined} title={run.question + ' · 끌어서 순서 바꾸기 · 두 번 눌러 이름 바꾸기'} draggable={false}
           onDoubleClick={e=>{ e.preventDefault(); setEditing(run.id); }}
-          onClick={()=>setCurrent(run.id)}><span>{String(index+1).padStart(2,'0')}</span><span>{run.kind === 'note' && <Icon name="pencil" size={13}/>}{run.kind === 'note' ? ' ' : ''}{run.title}</span></a>}
+          onClick={()=>{ setCurrent(run.id); window.dispatchEvent(new CustomEvent('madbi:select-cell',{detail:{id:run.id}})); }}><span>{String(index+1).padStart(2,'0')}</span><span>{run.kind === 'note' && <Icon name="pencil" size={13}/>}{run.kind === 'note' ? ' ' : ''}{run.title}</span></a>}
         {editing !== run.id && <button type="button" className="cell-remove" aria-label={'셀 ' + (index+1) + ' 지우기'} title="이 셀 지우기 (지운 뒤 되돌릴 수 있음)"
           onClick={()=>window.dispatchEvent(new CustomEvent('madbi:delete-cell',{detail:{id:run.id}}))}>×</button>}
       </li>)}</ol></>}
@@ -228,6 +230,9 @@ function Analysis({ onCells, sqlResults, comparison, currentResult, closeCompari
 
 export default function Workspace({ initialSource = sources[0], record = null, displayedVersion = null, accountOwner }) {
   const router = useRouter();
+  // Leaving an analysis with changes made since the last save asks first (the work itself is already kept on disk).
+  const [leaving,setLeaving] = useState(false);
+  const guardLeave = event => { if (record && work.dirty && work.save) { event.preventDefault(); setLeaving(true); } };
   const groupResults = useGroupResults();
   const panel = useRef(null);
   const [questionCandidate, setQuestionCandidate] = useState(null);
@@ -355,8 +360,14 @@ export default function Workspace({ initialSource = sources[0], record = null, d
   </label>;
 
   return <OpenResultQuestion.Provider value={{results:sqlResults, open:askAboutResult}}><header className={styles.header} inert={modal || undefined}>
-    {record && <Link href="/" prefetch={false} className={styles.ghost + ' header-back'} title="시작 화면으로 (실행 중인 분석은 계속 진행됩니다)" aria-label="시작 화면으로 돌아가기">← 시작</Link>}
-    <Link href="/" prefetch={false} className={styles.name + ' header-home'} title="시작 화면"><img src={mark.src} alt="" width="24" height="24" className="header-mark"/>MAD BI</Link>
+    {record && <Link href="/" prefetch={false} onClick={guardLeave} className={styles.ghost + ' header-back'} title="시작 화면으로 (실행 중인 분석은 계속 진행됩니다)" aria-label="시작 화면으로 돌아가기">← 시작</Link>}
+    {leaving && <div className="leave-ask" role="dialog" aria-modal="true" aria-label="저장하지 않은 변경">
+      <div className="leave-box"><b>저장하지 않은 변경이 있습니다</b>
+        <p>셀과 결과는 이미 이 Mac에 보관되어 있어 나가도 사라지지 않습니다. 저장하면 지금 상태가 ‘버전’으로 남아, 나중에 이 시점으로 되돌릴 수 있습니다.</p>
+        <span><button type="button" className="primary" disabled={leaving === 'saving'} onClick={async()=>{ setLeaving('saving'); const ok = await work.save?.(); if (ok) { setLeaving(false); router.push('/'); } else setLeaving(true); }}>{leaving === 'saving' ? '저장 중…' : '저장하고 나가기'}</button>
+          <button type="button" disabled={leaving === 'saving'} onClick={()=>{ setLeaving(false); router.push('/'); }}>저장하지 않고 나가기</button>
+          <button type="button" className="link" disabled={leaving === 'saving'} onClick={()=>setLeaving(false)}>취소</button></span></div></div>}
+    <Link href="/" prefetch={false} onClick={guardLeave} className={styles.name + ' header-home'} title="시작 화면"><img src={mark.src} alt="" width="24" height="24" className="header-mark"/>MAD BI</Link>
     <span className={styles.crumbs}><span>작업공간 / </span>{record ? <AnalysisName id={record.id} fallback={initialSource.name ?? initialSource.id}/> : '시작'}</span>
     <span className={styles.spacer}/>
     <EngineStatus className={styles.status}/>

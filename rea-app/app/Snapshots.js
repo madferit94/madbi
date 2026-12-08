@@ -26,6 +26,8 @@ export default function Snapshots({analysisId}) {
     setState({busy:true, message:''});
     try {
       await post({action:'restore', snapshotId:s.id});
+      // The restored notebook is a saved one: it opens as ‘저장됨’.
+      try { window.localStorage.removeItem('madbi-saved-' + analysisId); } catch {}
       // Cells, parameters, filters and extra tables all change: load the analysis again.
       window.location.reload();
     } catch (failure) { setState({busy:false, message:failure.message}); setConfirm(null); }

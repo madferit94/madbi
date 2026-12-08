@@ -34,7 +34,9 @@ function RunForm({spec, analysisId, onClose, names = {}, cell = null, cells = []
         if (i.type === 'columns') { const given = Array.isArray(preset?.[i.key]) ? preset[i.key].filter(n=>names.includes(n)) : [];
           return [i.key, given.length ? given : i.optional ? [] : s.columns.filter(c=>fits(c, i.want)).map(c=>c.name).slice(0, 12)]; }
         if (i.type !== 'column') return [i.key, v[i.key]];
-        const pick = names.includes(v[i.key]) ? v[i.key] : s.columns.find(c=>fits(c, i.want) && i.want && !used.has(c.name))?.name ?? '';
+        // Switching tables keeps a choice the new table also has; otherwise it starts again from the preset or the declared default.
+        const pick = names.includes(v[i.key]) ? v[i.key] : names.includes(preset?.[i.key]) ? preset[i.key] : names.includes(i.default) ? i.default
+          : s.columns.find(c=>fits(c, i.want) && i.want && !used.has(c.name))?.name ?? '';
         used.add(pick); return [i.key, pick]; }))); }).catch(e=>setError(e.message)); },[from]);
   async function run(event) {
     event.preventDefault(); setBusy(true); setError('');

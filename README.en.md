@@ -58,9 +58,14 @@ This repository publishes source code. The packaged macOS application, its build
 
 - Evaluation used public datasets. The project has not been tested on company HR or B2B data or through a user study.
 - Use general analysis mode for data preparation before running a specialist.
-- A December 8, 2026 code review documented unresolved cases involving saving a passing MadNext result, overlap between selection and evaluation periods in short histories, comparisons across participants with unequal histories, specialist follow-ups after reordering cells, lost inputs when reopening saved conversations, and concurrent saves.
+- Known issues (December 8, 2026 review): with specialist mode on, general requests such as "in a new cell…" also go to the specialist; specialist follow-ups after reordering cells; lost specialist inputs when reopening saved conversations; stopping a request while it is being prepared; tables hidden per cell are left out of exports; closing the app window does not ask to save; ⌘Z in the native window is not yet verified. Short MadNext histories and participants with unequal histories remain as noted in that review.
 - An 80% forecast range is estimated from historical errors. Coverage on new observations can differ.
 - The application targets macOS.
+
+## Versions
+
+- **v0.2.0** (December 8, 2026): fixes made during the presentation analysis — result tables read across with resizable and hideable columns, series colours picked from the legend, ⌘S saves a version with undo and a prompt on leaving, scatter charts skip empty values and can join points, longer axis labels, accidental deletes from the cell list, editing a picked cell from the workbench, specialist forms restore default columns when the input table changes, legends kept in exports, identifier numbers shown without separators, saving a passing MadNext result.
+- **v0.1.0** (December 8, 2026): first public release (STA final project submission).
 
 ## Third-party components and licensing
 

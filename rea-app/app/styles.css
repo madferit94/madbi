@@ -1222,9 +1222,13 @@ body.hide-source .large-source, body.hide-source .analysis-toolbar ~ .grid, body
 
 /* Left cell list: remove a cell from the list. */
 .cell-list.is-sortable li { position: relative }
-.cell-list.is-sortable .cell-remove { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); border: 0; background: var(--surface); color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 3px 6px; border-radius: 6px; opacity: 0 }
-.cell-list.is-sortable li:hover .cell-remove, .cell-list.is-sortable .cell-remove:focus-visible { opacity: 1 }
-.cell-list.is-sortable .cell-remove:hover { color: var(--danger) }
+.cell-list.is-sortable a { padding-right: 32px }
+/* The delete mark is a small circle in its own space at the right edge, so a click on the title never lands on it;
+   it can only be pressed while visible (hover or keyboard focus). */
+.cell-list.is-sortable .cell-remove { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; padding: 0; display: grid; place-items: center;
+  border: 1px solid var(--border-strong); border-radius: 50%; background: var(--surface); color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; opacity: 0; pointer-events: none }
+.cell-list.is-sortable li:hover .cell-remove, .cell-list.is-sortable .cell-remove:focus-visible { opacity: 1; pointer-events: auto }
+.cell-list.is-sortable .cell-remove:hover { color: var(--danger); border-color: var(--danger) }
 /* Dashboard: cards on a 12-part row; a card may be given its own width and height and be moved. */
 .dash-grid.is-free { grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: start }
 .dash-grid.is-free > .dash-card { grid-column: span 4; position: relative }
@@ -1258,3 +1262,58 @@ body.hide-source .large-source, body.hide-source .analysis-toolbar ~ .grid, body
 
 /* Range whiskers over bars (a forecast's 80% range). */
 .bar-range line { stroke: var(--text); stroke-width: 1.6; opacity: .75 }
+
+/* Result tables read across: one line per cell, long text ends in …, and a column's right edge drags to resize. */
+.result-table { overflow: auto }
+.result-table table { width: max-content; min-width: 100% }
+.result-table :is(td, th) { white-space: nowrap; overflow-wrap: normal; word-break: normal; max-width: 320px; overflow: hidden; text-overflow: ellipsis }
+.result-table th { position: sticky; top: 0; z-index: 1; padding-right: 18px }
+.result-table .col-grip { position: absolute; top: 0; right: 0; width: 9px; height: 100%; cursor: col-resize; border-right: 2px solid transparent; border-radius: 0; background: none }
+.result-table th:hover .col-grip { border-right-color: var(--border-strong) }
+.result-table .col-grip:hover, body.col-resizing .result-table th:hover .col-grip { border-right-color: var(--accent) }
+body.col-resizing { cursor: col-resize; user-select: none; -webkit-user-select: none }
+#madbi-print .result-table table, .notebook-export-page .result-table table { width: 100% }
+#madbi-print .result-table :is(td, th), .notebook-export-page .result-table :is(td, th) { white-space: normal; overflow-wrap: anywhere; max-width: none; overflow: visible; width: auto !important; min-width: 0 !important; max-width: none !important }
+
+/* Legend entries open a short colour list. */
+.chart-card figcaption .legend-pick { position: relative }
+.chart-card figcaption .legend-button { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; margin: -2px -6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer }
+.chart-card figcaption .legend-button:hover, .chart-card figcaption .legend-button[aria-expanded="true"] { background: var(--surface-2) }
+.chart-card figcaption .legend-pop { position: absolute; left: -6px; bottom: calc(100% + 8px); z-index: 6; display: grid; gap: 8px; padding: 10px; width: max-content; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); box-shadow: 0 8px 24px rgba(0,0,0,.28) }
+.chart-card figcaption .legend-swatches { display: grid; grid-template-columns: repeat(5, 22px); gap: 6px }
+.chart-card figcaption .legend-swatch { width: 22px; height: 22px; padding: 0; border: 1px solid var(--border-strong); border-radius: 6px; cursor: pointer }
+.chart-card figcaption .legend-swatch:hover { outline: 2px solid var(--accent); outline-offset: 1px }
+.chart-card figcaption .legend-custom { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted) }
+.chart-card figcaption .legend-custom input { width: 30px; height: 22px; padding: 0; border: 0; background: none }
+
+/* Save (⌘S), the short message after save / undo, and the question asked on leaving with unsaved changes. */
+.view-switch .save-now { margin-left: auto; align-self: center; padding: 0 10px; font-size: 12px; background: transparent; box-shadow: none; text-decoration: none; color: var(--muted) }
+.view-switch .notebook-export ~ .save-now { margin-left: 4px }
+.view-switch .save-now + .snapshot-menu { margin-left: 4px }
+.view-switch .save-now.is-dirty { color: var(--accent); font-weight: 600 }
+.view-switch .save-now.is-dirty::before { content: '●'; margin-right: 5px; font-size: 9px; vertical-align: 1px }
+.work-toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60; padding: 9px 16px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.3); max-width: min(560px, 90vw) }
+.leave-ask { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: rgba(0,0,0,.45) }
+.leave-box { display: grid; gap: 10px; width: min(460px, 90vw); padding: 22px; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: 0 16px 48px rgba(0,0,0,.4); white-space: normal; font-weight: 400 }
+.leave-box b { font-size: 16px } .leave-box p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted) }
+.leave-box > span { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px }
+.leave-box .primary { margin: 0 }
+
+/* Hide every result table (charts and explanations stay). */
+body.hide-tables .run-card .result-table, body.hide-tables .run-card .table-tools, body.hide-tables .custom-specialist div:has(> .result-table) > h4 { display: none }
+
+/* The cell picked for editing in the workbench, and the edit line in the workbench. */
+.run-card { cursor: default }
+.run-card.is-selected { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: 12px }
+.workbench-edit { display: grid; gap: 8px; padding: 2px 0 10px }
+.workbench-target { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted) }
+.workbench-target b { color: var(--accent); font-weight: 600; max-width: 52ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.workbench-form { display: flex; gap: 8px; align-items: center }
+.workbench-form input { flex: 1; min-width: 0 }
+.workbench-form .primary { margin: 0 }
+.workbench-note { margin: 0; display: flex; gap: 8px; align-items: center }
+#madbi-print .run-card.is-selected, .notebook-export-page .run-card.is-selected { outline: none }
+.cell-table-toggle { display: inline-block; margin: 10px 2px 0; font-size: 13px; color: var(--muted); text-decoration: none }
+.cell-table-toggle:hover { color: var(--accent) }
+body.hide-tables .run-card .cell-table-toggle { display: none }
+#madbi-print .cell-table-toggle, .notebook-export-page .cell-table-toggle { display: none }
