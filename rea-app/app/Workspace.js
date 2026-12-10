@@ -29,7 +29,7 @@ import HelpPanel from './HelpPanel';
 import SettingsPanel from './SettingsPanel';
 import Link from 'next/link';
 import mark from './madbi-mark.png';
-import AiAnalysis from './AiAnalysis';
+import AiAnalysis, {useAttachedTables} from './AiAnalysis';
 import WorkspaceSearch from './WorkspaceSearch';
 import WikiView from './WikiView';
 import EngineStatus from './EngineStatus';
@@ -67,7 +67,7 @@ function AnalysisName({id, fallback}) {
     onKeyDown={e=>{ if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') done(false); }}/>;
   return <span className="crumb-name" title={(title ? '원본 파일: ' + fallback + ' · ' : '') + '두 번 눌러 이름 바꾸기 (비우면 파일 이름으로)'} onDoubleClick={()=>setDraft(title || fallback)}>{title || fallback}</span>;
 }
-function CellRail({source, cells, runs, onResize}) {
+function CellRail({source, cells, runs, onResize, tables}) {
   const [current,setCurrent] = useState(null);
   // Dragging a cell in this list reorders the notebook; a double click renames it.
   const [drag,setDrag] = useState(null);
@@ -76,9 +76,6 @@ function CellRail({source, cells, runs, onResize}) {
   const drop = to => { if (drag === null || to === null || drag === to) return; const ids = runs.map(r=>r.id); const [moved] = ids.splice(drag, 1); ids.splice(to, 0, moved);
     window.dispatchEvent(new CustomEvent('madbi:order-cells',{detail:{ids}})); };
   const rename = (id, text, old) => { setEditing(null); const title = text.replace(/\s+/g, ' ').trim(); if (title && title !== old) window.dispatchEvent(new CustomEvent('madbi:rename-cell',{detail:{id, title}})); };
-  const [extras,setExtras] = useState([]);
-  useEffect(()=>{ const take = e => setExtras(Array.isArray(e.detail) ? e.detail : []);
-    window.addEventListener('madbi:tables', take); return ()=>window.removeEventListener('madbi:tables', take); },[]);
   return <nav className="side" aria-label="원본과 셀 목록">
     <h2>원본</h2>
     {!source ? <p className="empty">CSV를 올리거나 예시 데이터를 고르면 원본이 여기에 표시됩니다.</p> : <div className="source-card">
@@ -86,7 +83,9 @@ function CellRail({source, cells, runs, onResize}) {
       <strong title={source.name}>{source.name}</strong>
       <span>{(source.large?.rows ?? source.rows.length).toLocaleString('ko-KR')}행 · 열 {source.columns.length}개 ({source.columns.slice(0,3).join(', ')}{source.columns.length>3 ? ' …' : ''})</span>
     </div>}
-    {source && extras.length > 0 && <ul className="rail-extras" aria-label="추가 표">{extras.map(t=><li key={t.alias} title={t.name}><code>{t.alias}</code><span>{t.name}</span></li>)}</ul>}
+    {source && tables.list.length > 0 && <ul className="rail-extras" aria-label="추가 표">{tables.list.map(t=><li key={t.alias} title={tables.nameOf(t.analysisId)}><code>{t.alias}</code><span>{tables.nameOf(t.analysisId)}</span>
+      <button type="button" className="cell-remove extra-remove" aria-label={t.alias + ' 추가 표 빼기'} title="이 분석에서 추가 표 빼기 (원본 파일은 지우지 않음)"
+        onClick={()=>tables.change('detach',{alias:t.alias})}>×</button></li>)}</ul>}
     <button type="button" className="rail-add" title={source ? 'CSV 파일을 이 분석에 추가 표로 붙입니다(화면에 끌어다 놓아도 됩니다)' : 'CSV 파일을 골라 새 분석을 시작합니다(화면에 끌어다 놓아도 됩니다)'}
       onClick={()=>window.dispatchEvent(new CustomEvent('madbi:add-data'))}>+ 데이터 추가</button>
     {runs?.length > 0 && <><h2>분석 셀</h2>
@@ -247,6 +246,7 @@ export default function Workspace({ initialSource = sources[0], record = null, d
   const [reviewing,setReviewing] = useState(false);
   const [railCells,setRailCells] = useState(null);
   const [railRuns,setRailRuns] = useState([]);
+  const tables = useAttachedTables(record?.id);
   const [wiki,setWiki] = useState(null);   // null = analysis view; {slug} = wiki view (slug optional)
   const [layout,setLayoutValue] = useLayout();
   const resize = side => (width, persist) => setLayoutValue(width === undefined ? {} : {[side]: width}, persist);
@@ -392,7 +392,7 @@ export default function Workspace({ initialSource = sources[0], record = null, d
       }}>에이전트 대화</a></span>
   </header><main className="workspace" data-dock-collapsed={dockCollapsed || undefined} data-rail-hidden={layout.railHidden || undefined}
     style={{...(layout.rail ? {'--rail-w': layout.rail + 'px'} : {}), ...(layout.dock ? {'--dock-w': layout.dock + 'px'} : {})}}>
-    <CellRail source={record ? initialSource : null} cells={record ? railCells : undefined} runs={record ? railRuns : undefined}
+    <CellRail tables={tables} source={record ? initialSource : null} cells={record ? railCells : undefined} runs={record ? railRuns : undefined}
       onResize={resize('rail')}/>
     {wiki && <section inert={modal || undefined} className="wiki-section"><WikiView openSlug={wiki.slug} onClose={()=>setWiki(null)}/></section>}
     <section inert={modal || undefined} hidden={Boolean(wiki)}>
@@ -412,7 +412,8 @@ export default function Workspace({ initialSource = sources[0], record = null, d
     </details>}
     {record && <>
       {sourcePicker}
-      <AiAnalysis key={record.id} analysisId={record.id} columns={initialSource.columns} onRuns={setRailRuns}
+      {tables.error && <p role="alert">{tables.error}</p>}
+      <AiAnalysis tables={tables} key={record.id} analysisId={record.id} columns={initialSource.columns} onRuns={setRailRuns}
         onOpenWiki={slug=>setWiki({slug})} sourceName={initialSource.name}/>
       {!initialSource.large && <details className="analysis-options quick-calc"><summary>빠른 계산 (AI 없이 규칙으로 합계·평균·행 수)</summary>
         <TableQuestion key={JSON.stringify([preview.id,displayedVersion])} source={preview} analysisId={record.id} inputVersion={displayedVersion}/>

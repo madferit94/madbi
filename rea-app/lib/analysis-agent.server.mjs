@@ -1,6 +1,7 @@
 import {patternPlan,runPattern} from './pattern-specialist.server.mjs';
 import { validColors } from './chart-colors.mjs';
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { existingConnection } from './analyses.js';
@@ -1286,9 +1287,26 @@ export async function saveNote(analysisId, { id, text }) {
 }
 
 // ── Extra tables: other analyses' CSVs attached by alias (t_<name>) ──────────
+function tableLinks(analysisId) {
+  try {
+    const list = JSON.parse(readFileSync(path.join(runsDir(analysisId), 'tables.json'), 'utf8'));
+    if (!Array.isArray(list)) throw Error('추가 표 목록을 읽지 못했습니다.');
+    return list;
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+function writeTableLinks(analysisId, list) {
+  const dir = runsDir(analysisId), file = path.join(dir, 'tables.json');
+  mkdirSync(dir, {recursive:true});
+  writeFileSync(file + '.tmp', JSON.stringify(list), {mode:0o600});
+  renameSync(file + '.tmp', file);
+  return list;
+}
 export async function readTables(analysisId) {
-  if (!uuid.test(analysisId)) return [];
-  try { return JSON.parse(await readFile(path.join(runsDir(analysisId), 'tables.json'), 'utf8')); } catch { return []; }
+  return uuid.test(analysisId) ? tableLinks(analysisId) : [];
 }
 export async function saveTables(analysisId, list) {
   if (!uuid.test(analysisId) || !Array.isArray(list) || list.length > 8) return null;
@@ -1298,9 +1316,20 @@ export async function saveTables(analysisId, list) {
     if (!(await loadTable(t.analysisId))) return null;
     clean.push({ alias: t.alias, analysisId: t.analysisId });
   }
-  await mkdir(runsDir(analysisId), { recursive: true });
-  await writeFile(path.join(runsDir(analysisId), 'tables.json'), JSON.stringify(clean), { mode: 0o600 });
-  return clean;
+  return writeTableLinks(analysisId, clean);
+}
+export async function changeTable(analysisId, update) {
+  if (!uuid.test(analysisId) || !['attach','detach'].includes(update?.action) || typeof update.alias !== 'string' || !TABLE_ALIAS.test(update.alias)) return null;
+  const {action,alias,analysisId:sourceId} = update;
+  if (action === 'attach' && (typeof sourceId !== 'string' || !uuid.test(sourceId) || sourceId === analysisId || !(await loadTable(sourceId)))) return null;
+
+  // The local server commits a single alias against the latest file in one synchronous turn.
+  const current = tableLinks(analysisId);
+  const existing = current.find(t => t.alias === alias);
+  if (action === 'detach') return existing ? writeTableLinks(analysisId, current.filter(t => t.alias !== alias)) : current;
+  if (existing) return existing.analysisId === sourceId ? current : null;
+  if (current.length >= 8) return null;
+  return writeTableLinks(analysisId, [...current,{alias,analysisId:sourceId}]);
 }
 async function loadExtras(analysisId) {
   const out = [];

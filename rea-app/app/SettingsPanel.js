@@ -32,7 +32,7 @@ export default function SettingsPanel({onClose, layout, onLayout}) {
     get('/api/agents/prefs').then(p=>setPrefs(p ?? {}));
     get('/api/agents/status').then(setAgents);
     get('/api/engines').then(setEngines);
-    get('/api/analyses/recent').then(list=>setHidden(Array.isArray(list) ? list.filter(x=>x.hidden) : []));
+    get('/api/analyses/recent').then(list=>setHidden(Array.isArray(list) ? list.filter(x=>x.hidden && !x.deleted) : []));
     return ()=>window.removeEventListener('keydown', key);
   },[onClose]);
 

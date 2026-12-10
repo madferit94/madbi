@@ -64,6 +64,7 @@ This repository publishes source code. The packaged macOS application, its build
 
 ## Versions
 
+- **v0.2.1** (December 10, 2026): remove an attached table with × from the left list (from any tab; the source file is kept), delete an analysis from the start screen with a right-click and bring it back from "Deleted analyses" (12-second undo bar, no count limit, files stay on disk), a notice when delete or restore fails, and an 80% range band on MadCast forecast charts.
 - **v0.2.0** (December 8, 2026): fixes made during the presentation analysis — result tables read across with resizable and hideable columns, series colours picked from the legend, ⌘S saves a version with undo and a prompt on leaving, scatter charts skip empty values and can join points, longer axis labels, accidental deletes from the cell list, editing a picked cell from the workbench, specialist forms restore default columns when the input table changes, legends kept in exports, identifier numbers shown without separators, saving a passing MadNext result.
 - **v0.1.0** (December 8, 2026): first public release (STA final project submission).
 

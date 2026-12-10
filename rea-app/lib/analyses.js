@@ -1,4 +1,5 @@
 import { roundIsVisible } from './round-state.server.mjs';
+import { deletedAnalyses } from './deleted-analyses.server.mjs';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { access, mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -55,5 +56,16 @@ export async function listAnalyses() {
   const rows = await conn.runAndReadAll(
     'SELECT id::VARCHAR AS id, source_id FROM main.analyses ORDER BY created_at, id'
   );
+  const deleted = deletedAnalyses();
+  return rows.getRowObjects().filter(row => roundIsVisible(row.id) && !deleted.has(row.id));
+}
+
+// Every analysis including deleted ones (the home list shows deleted ones under ‘지운 분석’).
+export async function listAnalysesWithDeleted() {
+  try { await access(databasePath()); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  const conn = await existingConnection();
+  const tables = await conn.runAndReadAll("SELECT 1 FROM duckdb_tables() WHERE database_name = current_database() AND schema_name = 'main' AND table_name = 'analyses'");
+  if (!tables.getRowObjects().length) return [];
+  const rows = await conn.runAndReadAll('SELECT id::VARCHAR AS id, source_id FROM main.analyses ORDER BY created_at, id');
   return rows.getRowObjects().filter(row => roundIsVisible(row.id));
 }

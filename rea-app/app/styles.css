@@ -1317,3 +1317,21 @@ body.hide-tables .run-card .result-table, body.hide-tables .run-card .table-tool
 .cell-table-toggle:hover { color: var(--accent) }
 body.hide-tables .run-card .cell-table-toggle { display: none }
 #madbi-print .cell-table-toggle, .notebook-export-page .cell-table-toggle { display: none }
+
+/* Left list: × on attached tables, same look as the cell list. */
+.rail-extras li { position: relative; padding-right: 30px }
+.rail-extras .extra-remove { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; padding: 0; display: grid; place-items: center;
+  border: 1px solid var(--border-strong); border-radius: 50%; background: var(--surface); color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; opacity: 0; pointer-events: none }
+.rail-extras li:hover .extra-remove, .rail-extras .extra-remove:focus-visible { opacity: 1; pointer-events: auto }
+.rail-extras .extra-remove:hover { color: var(--danger); border-color: var(--danger) }
+
+/* Home: right-click menu on an analysis, deleted analyses, undo after deleting. */
+.recent-menu { position: fixed; z-index: 70; display: grid; gap: 8px; width: 230px; padding: 12px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); box-shadow: 0 10px 28px rgba(0,0,0,.32) }
+.recent-menu > b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.recent-menu > small { font-size: 12px; color: var(--muted); line-height: 1.5 }
+.recent-menu button { text-align: left; padding: 6px 10px; border-radius: 8px }
+.recent-menu button.danger { color: var(--danger) }
+.recent-menu-actions { display: flex; gap: 8px }
+.home-recent li.is-deleted { opacity: .7 }
+.home-recent .recent-dead { display: grid; gap: 4px; padding: 14px 16px }
+.recent-undo { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60; top: auto }

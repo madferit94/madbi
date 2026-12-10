@@ -593,9 +593,56 @@ function DataHealth({analysisId}) {
 }
 
 // Other analyses' CSVs attached by name, so SQL can JOIN them (t_name).
-function Tables({analysisId}) {
+export function useAttachedTables(analysisId) {
   const [list,setList] = useState([]);
   const [recent,setRecent] = useState([]);
+  const [error,setError] = useState('');
+  const queue = useRef(Promise.resolve());
+  const url = `/api/analyses/${analysisId}/tables`;
+  function enqueue(task) {
+    const result = queue.current.then(task);
+    queue.current = result.catch(()=>{});
+    return result;
+  }
+  async function loadRecent() {
+    try { const items = await json('/api/analyses/recent'); setRecent(items.filter(item=>item.id !== analysisId)); }
+    catch { /* Keep the last available source names. */ }
+  }
+  useEffect(()=>{
+    if (!analysisId) return;
+    const read = ()=>enqueue(async()=>{
+      try { setList(await json(url)); setError(''); }
+      catch { setError('추가 표 목록을 불러오지 못했습니다.'); }
+    });
+    const refresh = ()=>{ read(); loadRecent(); };
+    refresh();
+    window.addEventListener('focus',refresh);
+    window.addEventListener('madbi:analyses-changed',loadRecent);
+    return ()=>{
+      window.removeEventListener('focus',refresh);
+      window.removeEventListener('madbi:analyses-changed',loadRecent);
+    };
+  },[analysisId]);
+  function change(action, table) {
+    return enqueue(async()=>{
+      try {
+        setList(await json(url, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...table})}));
+        setError('');
+        window.dispatchEvent(new Event('madbi:tables'));
+        return true;
+      } catch (failure) {
+        if (action === 'detach') setError(`추가 표 ‘${table.alias}’ 제거에 실패했습니다. 다시 시도해 주세요.`);
+        else setError(failure.message || '추가 표를 붙이지 못했습니다.');
+        return false;
+      }
+    });
+  }
+  const nameOf = id => recent.find(r=>r.id === id)?.name ?? id.slice(0,8);
+  return {list,recent,error,change,loadRecent,nameOf};
+}
+
+function Tables({tables}) {
+  const {list,recent,change,loadRecent,nameOf} = tables;
   const [adding,setAdding] = useState(false);
   const [pick,setPick] = useState('');
   const [alias,setAlias] = useState('');
@@ -603,21 +650,13 @@ function Tables({analysisId}) {
   const [uploading,setUploading] = useState('');
   const [dragging,setDragging] = useState(false);
   const fileInput = useRef(null);
-  const latest = useRef({list:[], recent:[]});
-  latest.current = {list, recent};
-  const loadRecent = () => json('/api/analyses/recent').then(r=>{ const others = r.filter(x=>x.id !== analysisId); setRecent(others); return others; }).catch(()=>latest.current.recent);
-  useEffect(()=>{
-    json(`/api/analyses/${analysisId}/tables`).then(setList).catch(()=>{});
-    loadRecent();
-  },[analysisId]);
-  const nameOf = id => recent.find(r=>r.id === id)?.name ?? id.slice(0, 8);
-  // The left list shows what is attached.
-  useEffect(()=>{ window.dispatchEvent(new CustomEvent('madbi:tables',{detail:list.map(t=>({alias:t.alias, name:nameOf(t.analysisId)}))})); },[list, recent]);
+  const latest = useRef(list);
+  latest.current = list;
   // Add data: a CSV file (picked or dropped on this screen) becomes its own source and is attached here as t_name.
   async function addFile(picked) {
     if (!picked || uploading) return;
     if (!/\.(csv|xlsx)$/i.test(picked.name)) { setMessage('CSV 또는 엑셀(.xlsx) 파일을 넣어 주세요.'); return; }
-    if (latest.current.list.length >= 8) { setMessage('추가 표는 8개까지 붙일 수 있습니다.'); return; }
+    if (latest.current.length >= 8) { setMessage('추가 표는 8개까지 붙일 수 있습니다.'); return; }
     setMessage(''); setUploading(picked.name);
     try {
       // Adding an Excel workbook uses its first visible sheet, in workbook order.
@@ -632,12 +671,12 @@ function Tables({analysisId}) {
         headers:{'x-analysis-id':id, 'x-csv-name':encodeURIComponent(file.name), ...(file.size > maxBytes ? {'x-csv-large':'1'} : {})}});
       const body = await up.json().catch(()=>null);
       if (!up.ok) throw Error(body?.error || '파일을 올리지 못했습니다.');
-      const taken = new Set(latest.current.list.map(t=>t.alias));
+      const taken = new Set(latest.current.map(t=>t.alias));
       const base = 't_' + ((file.name.replace(/\.csv$/i,'').toLowerCase().match(/[a-z0-9]+/g) ?? []).join('_').slice(0, 20) || 'table');
       let alias = base, n = 2;
       while (taken.has(alias) || alias === 't_table') alias = (base + '_' + n++).slice(0, 32);
       await loadRecent();
-      if (await store([...latest.current.list, {alias, analysisId:id}])) setMessage(`‘${file.name}’을(를) ${alias}로 붙였습니다. SQL에서 ${alias}로 JOIN하거나, 말로 “${alias}와 합쳐서…”라고 요청하세요.${sheetNote}`);
+      if (await change('attach', {alias, analysisId:id})) setMessage(`‘${file.name}’을(를) ${alias}로 붙였습니다. SQL에서 ${alias}로 JOIN하거나, 말로 “${alias}와 합쳐서…”라고 요청하세요.${sheetNote}`);
     } catch (failure) { setMessage(failure.message || '파일을 추가하지 못했습니다.'); }
     finally { setUploading(''); if (fileInput.current) fileInput.current.value = ''; }
   }
@@ -652,11 +691,6 @@ function Tables({analysisId}) {
     return ()=>{ window.removeEventListener('dragover', over); window.removeEventListener('dragleave', leave); window.removeEventListener('drop', drop);
       window.removeEventListener('madbi:add-data', open); };
   });
-  async function store(next) {
-    try { setList(await json(`/api/analyses/${analysisId}/tables`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(next)}));
-      setMessage(''); return true; }
-    catch (failure) { setMessage(failure.message); return false; }
-  }
   const suggest = id => { const base = (nameOf(id).replace(/\.csv$/i,'').toLowerCase().match(/[a-z0-9]+/g) ?? []).join('_').slice(0, 20);
     return 't_' + (base || 'table' + (list.length + 1)); };
   return <div className="params-bar tables-bar">
@@ -664,16 +698,16 @@ function Tables({analysisId}) {
     <b>추가 표</b>
     {list.length === 0 && !adding && <small>CSV 파일을 이 화면에 끌어다 놓거나 ‘데이터 추가’로 붙이면 SQL·자연어 분석에서 함께 쓸 수 있습니다(JOIN).</small>}
     {list.map(t=><span key={t.alias} className="param" title={nameOf(t.analysisId)}><code>{t.alias}</code><small>{nameOf(t.analysisId)}</small>
-      <button type="button" className="link" aria-label={t.alias + ' 빼기'} onClick={()=>store(list.filter(x=>x.alias !== t.alias))}><Icon name="x" size={14}/></button></span>)}
+      <button type="button" className="link" aria-label={t.alias + ' 빼기'} onClick={()=>change('detach',{alias:t.alias})}><Icon name="x" size={14}/></button></span>)}
     <input ref={fileInput} type="file" className="visually-hidden" tabIndex={-1} aria-hidden="true" accept=".csv,text/csv,.xlsx" onChange={e=>addFile(e.target.files?.[0])}/>
     <button type="button" className="small primary-ghost" disabled={Boolean(uploading)} onClick={()=>fileInput.current?.click()}
       title="CSV 파일을 골라 이 분석에 추가 표로 붙입니다(엑셀 한글 CP949 자동 변환). 이 화면에 끌어다 놓아도 됩니다.">{uploading ? `‘${uploading.slice(0, 20)}’ 올리는 중…` : '+ 데이터 추가(파일)'}</button>
-    {!adding ? (recent.length > 0 && <button type="button" className="small" onClick={()=>setAdding(true)} title="이미 올린 다른 분석의 원본을 붙입니다">+ 기존 원본에서</button>) : <span className="param-new">
+    {!adding ? (recent.some(r=>!r.deleted) && <button type="button" className="small" onClick={()=>setAdding(true)} title="이미 올린 다른 분석의 원본을 붙입니다">+ 기존 원본에서</button>) : <span className="param-new">
       <select value={pick} onChange={e=>{ setPick(e.target.value); setAlias(suggest(e.target.value)); }}>
-        <option value="">분석 선택</option>{recent.map(r=><option key={r.id} value={r.id}>{r.name} ({r.rows.toLocaleString('ko-KR')}행)</option>)}</select>
+        <option value="">분석 선택</option>{recent.filter(r=>!r.deleted).map(r=><option key={r.id} value={r.id}>{r.name} ({r.rows.toLocaleString('ko-KR')}행)</option>)}</select>
       <input value={alias} size={12} placeholder="t_이름" onChange={e=>setAlias(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g,''))}/>
-      <button type="button" className="small" disabled={!pick || !/^t_[a-z0-9_]{1,30}$/.test(alias)}
-        onClick={async()=>{ if (await store([...list, {alias, analysisId:pick}])) { setAdding(false); setPick(''); setAlias(''); } }}>추가</button>
+      <button type="button" className="small" disabled={!recent.some(r=>r.id === pick && !r.deleted) || !/^t_[a-z0-9_]{1,30}$/.test(alias)}
+        onClick={async()=>{ if (await change('attach',{alias, analysisId:pick})) { setAdding(false); setPick(''); setAlias(''); } }}>추가</button>
       <button type="button" className="small" onClick={()=>setAdding(false)}>취소</button></span>}
     {message && <small role="status">{message}</small>}
   </div>;
@@ -1313,7 +1347,7 @@ function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove
   </article>;
 }
 
-export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sourceName}) {
+export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sourceName, tables}) {
   const [view,setView] = useState('notebook');
   const [family,setFamily] = useState(null);
   const [roundSettings,setRoundSettings] = useState(null);
@@ -1732,7 +1766,7 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
     <Params analysisId={analysisId} onRecomputed={setRuns}/>
     <SourceFilters compact analysisId={analysisId} onRecomputed={setRuns}/>
     <DataHealth analysisId={analysisId}/>
-    <Tables analysisId={analysisId}/>
+    <Tables tables={tables}/>
     {toastText && <div className="work-toast" role="status">{toastText}</div>}
     {undo && <div className="undo-bar" role="status">‘{undo.run.title}’ 셀을 지웠습니다.
       <button type="button" className="small" onClick={restore}>되돌리기</button>
