@@ -1355,7 +1355,110 @@ export function validRoute(value, { cellCount, max }) {
   if (value.kind === 'revise') return Number.isInteger(value.cell) && value.cell >= 1 && value.cell <= cellCount ? { kind: 'revise', cell: value.cell } : null;
   return { kind: value.kind };
 }
-export async function converse(analysisId, { question, agent, model, effort, madeIds = [], count = 4, share, specialist }, emit) {
+// ── A specialist through conversation. The agent reads the request (and the settings decided so far) and fills the
+// specialist's inputs. What it cannot decide comes back as one short question; when nothing is open the chat shows a
+// "이렇게 할게요" card with every value that will be used, and the user runs it there.
+// Three kinds of earlier state (prior):
+//   picked  — the user chose the specialist on a cell: that cell is the data, nothing else is decided yet
+//   asked   — the last turn asked a question: what was decided stays as it is, the reply only fills what is open
+//   ready   — a proposal is waiting to be run: the message may change it ("그룹 세 개로"), in words
+// A short message that starts with a stop word (\b does not work after Korean letters; the length keeps “취소율을 분석해 줘” out).
+const STOP_WORDS = { test: text => text.trim().length <= 12 && /^\s*(그만|취소|됐어|됐습니다|안\s*할래|하지\s*마|중단|stop|cancel)/i.test(text) };
+// Values a cell or the source is known to hold in one column (null when that cannot be told).
+function knownValues(base, description, column) {
+  if (!column) return null;
+  if (!base) return description.columns.find(c => c.name === column)?.values ?? null;
+  const at = base.r.result.columns.indexOf(column), rows = base.r.result.rows;
+  if (at < 0 || rows.length >= 1000) return null;                 // a long preview may not show every value
+  return [...new Set(rows.map(row => String(row[at] ?? '')))];
+}
+// One value checked the way the run would check it; undefined when it cannot be used.
+function fitInput(i, v, columns, valuesOf) {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (i.type === 'columns') { const list = Array.isArray(v) ? v.filter(x => typeof x === 'string' && columns.has(x)).slice(0, 40) : []; return list.length ? list : undefined; }
+  if (i.type === 'column') return typeof v === 'string' && columns.has(v) ? v : undefined;
+  if (!['string', 'number'].includes(typeof v)) return undefined;
+  if (i.type === 'number') return Number.isFinite(Number(v)) ? Number(v) : undefined;
+  if (i.type === 'choice') return i.options?.some(o => o.value === String(v)) ? String(v) : undefined;
+  if (i.type === 'value' && i.of) { const known = valuesOf(i.of); if (Array.isArray(known) && !known.map(String).includes(String(v))) return undefined; }
+  return typeof v === 'string' ? v.slice(0, 200) : v;
+}
+// Every value the run will really use (what was decided + the defaults that fit this data), and what is still open.
+function settle(model, decided, columns, valuesFor) {
+  const inputs = {}, used = {}, missing = [];
+  const valuesOf = key => valuesFor(inputs[key] ?? used[key]);
+  for (const i of model.inputs) {
+    const own = fitInput(i, decided[i.key], columns, valuesOf);
+    if (own !== undefined) { inputs[i.key] = own; used[i.key] = own; continue; }
+    const fallback = fitInput(i, i.default, columns, valuesOf);
+    if (fallback !== undefined) used[i.key] = fallback;
+    else if (!i.optional) missing.push(i.key);
+  }
+  return { inputs, used, missing };
+}
+async function fillSpecialist(model, { question, agent, options, table, description, runs, prior, mayDecline }, emit) {
+  emit({ type: 'status', text: `${model.name} 설정을 정하는 중…` });
+  const numbered = runs.map((r, i) => ({ r, i }));
+  const usable = numbered.filter(({ r }) => r.kind !== 'note' && !r.custom && r.result?.columns?.length);
+  const last = [...runs].reverse().find(r => r.custom && r.specialistResult?.id === model.id)?.specialistResult;
+  const mode = !prior ? 'new' : prior.ask ? 'asked' : prior.ready ? 'ready' : 'picked';
+  // A cell the user named themselves may be any cell with a result (a specialist's own result table too), as in the form.
+  const named = prior && typeof prior.cell === 'string';
+  const priorCell = named ? numbered.find(({ r }) => r.id === prior.cell && r.kind !== 'note' && r.result?.columns?.length) ?? null : null;
+  // The cell this conversation was built on is gone: nothing is run on another table without asking.
+  if (named && !priorCell) return { inputs: {}, used: {}, base: null, missing: ['cell'], ask: '앞에서 고른 셀이 지금 노트북에 없습니다. 어느 자료로 할까요? (셀 번호나 “원본 전체”)', note: '', lost: true };
+  // An explicit stop while a question or a proposal is open closes it at once.
+  if (mode !== 'new' && mode !== 'picked' && STOP_WORDS.test(question)) return { stopped: true };
+  let filled = null;
+  try {
+    const reply = await ask(agent, [
+      `[MadBI 전문 에이전트 · ${model.name}] 사용자와 대화로 이 전문 에이전트의 설정을 정한다. JSON 하나만 \`\`\`json 블록으로 답하라. 계산이나 코드는 쓰지 않는다.`,
+      `이 전문 에이전트: ${model.summary} (필요: ${model.needs || '설명 없음'})`,
+      '설정 항목:\n' + model.inputs.map(i => `- ${i.key}: ${i.label} [${i.type}${i.want ? ', ' + i.want : ''}${i.optional ? ', 선택' : ''}${i.default !== undefined ? ', 기본 ' + i.default : ''}${i.options ? ', 고를 값 ' + i.options.map(o => o.value + '=' + o.label).join('/') : ''}]`).join('\n'),
+      `원본 표: ${table.name} · ${description.rowCount}행. 열: ${description.columns.map(c => `${c.name} (${c.type}${c.values ? `, 값: ${c.values.join('|')}` : ''})`).join(', ')}`,
+      usable.length ? '결과가 있는 셀(쓸 자료로 고를 수 있음):\n' + usable.slice(-20).map(({ r, i }) => `셀 ${i + 1}: ${String(r.title ?? '').slice(0, 60)} · ${r.result.rows.length}행 · 열: ${r.result.columns.slice(0, 30).join(', ')}`).join('\n') : '결과가 있는 셀이 없다(원본만 쓸 수 있음).',
+      mode === 'asked' ? `지금까지 정한 것: ${JSON.stringify({ cell: priorCell ? priorCell.i + 1 : null, inputs: prior.inputs ?? {} })}. 바로 전에 사용자에게 “${String(prior.ask).slice(0, 200)}”라고 물었고, 아래 사용자 말은 그 대답이다. 이미 정한 자료와 설정은 바꾸지 말고, 대답으로 비어 있는 설정만 채운다.` : '',
+      mode === 'ready' ? `실행을 기다리는 제안: ${JSON.stringify({ cell: priorCell ? priorCell.i + 1 : null, inputs: prior.inputs ?? {} })}. 아래 사용자 말이 이 제안을 고치라는 뜻이면 말한 것만 바꿔서 전체를 다시 답한다.` : '',
+      (mode === 'picked' || mode === 'asked') && priorCell ? `쓸 자료는 셀 ${priorCell.i + 1}의 결과로 정해져 있다: ${String(priorCell.r.title ?? '').slice(0, 60)} · ${priorCell.r.result.rows.length}행 · 열: ${priorCell.r.result.columns.slice(0, 30).join(', ')}. 이 열들로 설정을 채운다. 필요한 열이 없으면 다른 셀로 바꾸지 말고 무엇이 없는지 ask에 적는다.` : '',
+      mode === 'new' && last ? `이 전문 에이전트를 바로 전에 실행한 설정: ${JSON.stringify({ cell: last.from?.number ?? null, inputs: last.inputs })}. “다시/그대로/이번엔 …만 바꿔”처럼 이어지는 요청이면 이 설정에서 말한 것만 바꾼다.` : '',
+      '답 형식: {"cell": 셀 번호 또는 null(원본 전체), "inputs": {설정 키: 값}, "ask": "꼭 필요한데 정할 수 없는 설정이 있을 때만, 그 가운데 하나에 대해 사용자에게 할 질문 한 문장(쉬운 말, 열 이름 대신 뜻으로)", "note": "무엇으로 실행하려는지 사용자에게 한 줄"}',
+      mayDecline ? '아래 사용자 말이 이 전문 에이전트와 상관없는 새 요청이면(표를 다듬거나 새 셀·차트를 만들라는 요청, 일반 질문, 그만두겠다는 말) {"general": true} 하나만 답한다.' : '',
+      '규칙: column 값은 고른 자료(cell이면 그 셀의 열, null이면 원본의 열)에 실제로 있는 열 이름만. columns는 열 이름 배열. 대상 이름 같은 값은 자료에 실제로 있는 것만. 확실하지 않은 항목은 넣지 않는다(지어내지 않는다). 요청에 맞게 미리 다듬은 셀이 있으면 그 셀을 고른다. 원본에 특정 대상·기간만 남기는 일은 이 전문 에이전트가 하지 못하므로, 그런 셀이 없으면 note에 “먼저 …만 남긴 셀이 필요합니다”라고 적는다.',
+      `사용자 말: ${question.trim()}`,
+    ].filter(Boolean).join('\n'), options);
+    filled = extractJson(reply.text);
+  } catch (error) { if (error.user) throw error; }
+  if (emit.cancelled?.()) throw Object.assign(Error('사용자가 중단했습니다.'), { user: true });
+  if (mayDecline && filled?.general === true) return { general: true };
+  const given = filled?.inputs && typeof filled.inputs === 'object' ? filled.inputs : {};
+  const kept = prior?.inputs && typeof prior.inputs === 'object' ? prior.inputs : {};
+  // Data: fixed once the user picked a cell or a question was asked; a waiting proposal may be moved by the user's words.
+  const chosen = Number.isInteger(filled?.cell) ? usable.find(({ i }) => i === filled.cell - 1) ?? numbered.find(({ r, i }) => i === filled.cell - 1 && r.kind !== 'note' && r.result?.columns?.length) ?? null : null;
+  const base = mode === 'picked' || mode === 'asked' ? priorCell : mode === 'ready' ? (filled && 'cell' in filled ? chosen : priorCell) : chosen;
+  const columns = new Set(base ? base.r.result.columns : description.columns.map(c => c.name));
+  // asked: what was decided wins and the reply only fills the rest. ready: the reply changes what it names. picked/new: the reply.
+  const decided = mode === 'asked' ? { ...given, ...kept } : mode === 'ready' ? { ...kept, ...given } : given;
+  const { inputs, used, missing } = settle(model, decided, columns, column => knownValues(base, description, column));
+  // The reply could not be read: nothing is proposed on defaults alone.
+  if (!filled) return { inputs, used, base, missing: missing.length ? missing : ['request'], ask: '요청을 정확히 읽지 못했어요. 무엇을 하고 싶은지 한 번만 더 말해 주세요.', note: '', unread: true };
+  const label = key => model.inputs.find(i => i.key === key)?.label ?? key;
+  let askText = '';
+  if (missing.length) {
+    askText = String(filled.ask ?? '').trim().slice(0, 300);
+    const cut = askText.search(/[?？]/); if (cut >= 0) askText = askText.slice(0, cut + 1);      // one question at a time
+    askText ||= `‘${label(missing[0])}’ 항목을 정해 주세요.`;
+  }
+  return { inputs, used, base, missing, ask: askText, note: String(filled.note ?? '').slice(0, 300), unread: false };
+}
+function emitSpecialist(emit, model, f) {
+  // shown: every value the run will use, own choices and the defaults that fit (what the user approves with 실행)
+  const shown = model.inputs.filter(i => i.key in (f.used ?? {})).map(i => ({ label: i.label, value: Array.isArray(f.used[i.key]) ? f.used[i.key].join(', ') : String(f.used[i.key]), ...(i.key in f.inputs ? {} : { byDefault: true }) })).slice(0, 30);
+  emit({ type: 'route', kind: 'specialist', id: model.id, name: model.name, summary: model.summary, mode: true, inputs: f.inputs, cell: f.base?.r.id ?? null,
+    cellNumber: f.base ? f.base.i + 1 : null, note: f.note, unread: Boolean(f.unread), missing: f.missing, ask: f.ask, shown,
+    labels: Object.fromEntries(model.inputs.map(i => [i.key, i.label])) });
+}
+
+export async function converse(analysisId, { question, agent, model, effort, madeIds = [], count = 4, share, specialist, pending }, emit) {
   if (typeof question !== 'string' || !question.trim() || question.length > 2000 || !AGENTS.has(agent))
     throw Object.assign(Error('질문과 에이전트를 확인해 주세요.'), { user: true });
   const table = await cellTable(analysisId);
@@ -1370,35 +1473,16 @@ export async function converse(analysisId, { question, agent, model, effort, mad
   const models = await (await import('./specialists.server.mjs')).customSpecialists().catch(() => []);
   // Specialist mode: the user switched one specialist on, so every request goes to it. The agent only turns the words
   // into that specialist's inputs (which table, which columns, how far); the user still sees them before anything runs.
-  const pinned = typeof specialist === 'string' ? models.find(m => m.id === specialist) : null;
+  // A specialist conversation in progress (a question was asked, a proposal is waiting, or the user picked it on a cell).
+  const held = pending && typeof pending === 'object' && typeof pending.id === 'string' ? models.find(m => m.id === pending.id) : null;
+  // Specialist mode: the user switched one specialist on. The agent turns the words into its settings; a request that is
+  // not for this specialist (preparing a table, a chart, a question) goes on to the ordinary routing below.
+  const pinned = held ?? (typeof specialist === 'string' ? models.find(m => m.id === specialist) : null);
   if (pinned) {
-    emit({ type: 'status', text: `${pinned.name} 입력을 정하는 중…` });
-    const usable = runs.map((r, i) => ({ r, i })).filter(({ r }) => r.kind !== 'note' && !r.custom && r.result?.columns?.length);
-    const last = [...runs].reverse().find(r => r.custom && r.specialistResult?.id === pinned.id)?.specialistResult;
-    let filled = null;
-    try {
-      const reply = await ask(agent, [
-        `[MadBI 전문 모드 · ${pinned.name}] 사용자가 이 전문 에이전트를 켜 둔 상태로 아래 요청을 보냈다. 이 전문 에이전트를 실행할 입력을 정해 JSON 하나만 \`\`\`json 블록으로 답하라. 계산이나 코드는 쓰지 않는다.`,
-        `이 전문 에이전트: ${pinned.summary} (필요: ${pinned.needs || '설명 없음'})`,
-        '입력 항목:\n' + pinned.inputs.map(i => `- ${i.key}: ${i.label} [${i.type}${i.want ? ', ' + i.want : ''}${i.optional ? ', 선택' : ''}${i.default !== undefined ? ', 기본 ' + i.default : ''}${i.options ? ', 고를 값 ' + i.options.map(o => o.value + '=' + o.label).join(' / ') : ''}]`).join('\n'),
-        `원본 표: ${table.name} · ${description.rowCount}행. 열: ${description.columns.map(c => `${c.name} (${c.type}${c.values ? `, 값: ${c.values.join('|')}` : ''})`).join(', ')}`,
-        usable.length ? '결과가 있는 셀(쓸 자료로 고를 수 있음):\n' + usable.slice(-20).map(({ r, i }) => `셀 ${i + 1}: ${String(r.title ?? '').slice(0, 60)} · ${r.result.rows.length}행 · 열: ${r.result.columns.slice(0, 30).join(', ')}`).join('\n') : '결과가 있는 셀이 없다(원본만 쓸 수 있음).',
-        last ? `이 전문 에이전트를 바로 전에 실행한 입력: ${JSON.stringify({ cell: last.from?.number ?? null, inputs: last.inputs })}. “다시/그대로/이번엔 …만 바꿔”처럼 이어지는 요청이면 이 입력에서 말한 것만 바꾼다.` : '',
-        '답 형식: {"cell": 셀 번호 또는 null(원본 전체), "inputs": {입력 키: 값}, "note": "사용자에게 한 줄(무엇으로 실행하려는지, 없는 열이나 조건이 있으면 그 사실)"}',
-        '규칙: column 값은 고른 자료(cell이면 그 셀의 열, null이면 원본의 열)에 실제로 있는 열 이름만. columns는 열 이름 배열. 모르는 항목은 넣지 않는다(화면에서 사용자가 고른다). 요청에 맞게 미리 다듬은 셀이 있으면 그 셀을 고른다. 원본에 특정 대상·기간만 남기는 일은 이 전문 에이전트가 하지 못하므로, 그런 셀이 없으면 note에 “먼저 …만 남긴 셀이 필요합니다”라고 적는다.',
-        `사용자 요청: ${question.trim()}`,
-      ].filter(Boolean).join('\n'), options);
-      const text = reply.text.match(/```json\s*([\s\S]*?)```/)?.[1] ?? reply.text;
-      filled = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
-    } catch (error) { if (error.user) throw error; }
-    if (emit.cancelled?.()) throw Object.assign(Error('사용자가 중단했습니다.'), { user: true });
-    const base = Number.isInteger(filled?.cell) ? usable.find(({ i }) => i === filled.cell - 1) : null;
-    const inputs = {};
-    for (const i of pinned.inputs) { const v = filled?.inputs?.[i.key];
-      if (i.type === 'columns' ? Array.isArray(v) && v.every(x => typeof x === 'string') : ['string', 'number'].includes(typeof v)) inputs[i.key] = i.type === 'columns' ? v.slice(0, 40) : typeof v === 'string' ? v.slice(0, 200) : v; }
-    emit({ type: 'route', kind: 'specialist', id: pinned.id, name: pinned.name, summary: pinned.summary, mode: true, inputs, cell: base?.r.id ?? null,
-      cellNumber: base ? base.i + 1 : null, note: String(filled?.note ?? '').slice(0, 300), unread: !filled });
-    return { kind: 'specialist', runs: [] };
+    const picked = held && !pending.ask && !pending.ready;      // chosen on a cell just now: there is nothing to decline
+    const filled = await fillSpecialist(pinned, { question, agent, options, table, description, runs, prior: held ? pending : null, mayDecline: !picked }, emit);
+    if (filled.stopped) { emit({ type: 'route', kind: 'specialist-stop', name: pinned.name }); return { kind: 'answer', runs: [] }; }
+    if (!filled.general) { emitSpecialist(emit, pinned, filled); return { kind: 'specialist', runs: [] }; }
   }
   emit({ type: 'status', text: '요청을 읽는 중…' });
   let route = null;
@@ -1423,7 +1507,7 @@ export async function converse(analysisId, { question, agent, model, effort, mad
   route ??= { kind: 'single' };   // unreadable decision: treat it as one analysis
   if (route.kind === 'specialist') {
     const model = models.find(m => m.id === route.id);
-    emit({ type: 'route', kind: 'specialist', id: model.id, name: model.name, summary: model.summary });
+    emitSpecialist(emit, model, await fillSpecialist(model, { question, agent, options, table, description, runs, prior: null, mayDecline: false }, emit));
     return { kind: 'specialist', runs: [] };
   }
   emit({ type: 'route', kind: route.kind, ...(route.kind === 'revise' ? { runId: runs[route.cell - 1].id } : {}) });

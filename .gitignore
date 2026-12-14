@@ -11,3 +11,6 @@ rea-app/.data/
 # local prediction engine: Python environment, model weights, upstream source copy
 mad-bi/forecast_v1/.local/
 .env*
+
+# MadTime (MadDL): experimental model files are not published yet
+mad-bi/madtime_v1*/

@@ -21,6 +21,28 @@ async function atomicWrite(file, text) {
 
 // Notebook cells an answer made (the chat's question → analysis). Only references are kept.
 const ROUTE_KINDS = new Set(['single', 'plan', 'revise', 'specialist']);
+// A specialist proposal made in the chat: which cell it works on, the settings decided so far, the open question,
+// the values shown for approval, and whether it was run. Without these a reopened conversation would fall back to the whole source.
+function proposal(a) {
+  const out = {};
+  if (typeof a.specialistName === 'string' && a.specialistName.length <= 60) out.specialistName = a.specialistName;
+  if (a.cell === null || uuid.test(a.cell)) out.cell = a.cell;
+  if (a.inputs && typeof a.inputs === 'object' && !Array.isArray(a.inputs)) {
+    const inputs = {};
+    for (const [k, v] of Object.entries(a.inputs).slice(0, 40)) {
+      if (!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(k)) continue;
+      if (typeof v === 'number' && Number.isFinite(v)) inputs[k] = v;
+      else if (typeof v === 'string' && v.length <= 200) inputs[k] = v;
+      else if (Array.isArray(v) && v.length <= 40 && v.every(x => typeof x === 'string' && x.length <= 200)) inputs[k] = [...v];
+    }
+    out.inputs = inputs;
+  }
+  if (Array.isArray(a.missing) && a.missing.length <= 40 && a.missing.every(m => typeof m === 'string' && m.length <= 40)) out.missing = [...a.missing];
+  if (typeof a.ask === 'string' && a.ask.length <= 300) out.ask = a.ask;
+  if (Array.isArray(a.shown)) out.shown = a.shown.filter(s => s && typeof s.label === 'string' && s.label.length <= 80 && typeof s.value === 'string' && s.value.length <= 400).slice(0, 30).map(s => ({ label: s.label, value: s.value, ...(s.byDefault === true ? { byDefault: true } : {}) }));
+  if (a.ran === true) out.ran = true;
+  return out;
+}
 function validAnalysis(a) {
   if (!a || typeof a !== 'object' || !uuid.test(a.analysisId) || !Array.isArray(a.cells)) return null;
   const lines = (list, max) => (Array.isArray(list) ? list : []).filter(q => str(q, 600) && q).slice(0, max);
@@ -28,7 +50,7 @@ function validAnalysis(a) {
   return { analysisId: a.analysisId, kind: ROUTE_KINDS.has(a.kind) ? a.kind : null,
     cells: a.cells.filter(c => c && uuid.test(c.id)).slice(0, 12).map(c => ({ id: c.id, ...(c.revised === true ? { revised: true } : {}), ...(['other', 'failed'].includes(c.proposed) ? { proposed: c.proposed } : {}) })),
     plan: plan.length ? plan : null, skipped: lines(a.skipped, 6),
-    ...(typeof a.specialist === 'string' && /^[a-z][a-z0-9-]{1,39}$/.test(a.specialist) ? { specialist: a.specialist } : {}),
+    ...(typeof a.specialist === 'string' && /^[a-z][a-z0-9-]{1,39}$/.test(a.specialist) ? { specialist: a.specialist, ...proposal(a) } : {}),
     ...(Array.isArray(a.marks) && a.marks.length <= 6 && a.marks.every(m => ['done', 'skipped', 'failed', 'wait'].includes(m)) ? { marks: [...a.marks] } : {}) };
 }
 

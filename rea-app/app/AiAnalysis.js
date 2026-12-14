@@ -1312,7 +1312,9 @@ function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove
           onChange={async e=>{ const name = e.target.value; if (!name) return;
             setPickError('');
             // A model designed for this app runs on this cell's result and adds its own cell below.
-            if (name.startsWith('custom:')) return window.dispatchEvent(new CustomEvent('madbi:specialist-open',{detail:{id:name.slice(7), cell:run.id}}));
+            // The chat settles its settings by conversation (question → "이렇게 할게요" → 실행); the form stays behind ‘직접 설정’.
+            if (name.startsWith('custom:')) { window.dispatchEvent(new CustomEvent('madbi:open-chat'));
+              return window.dispatchEvent(new CustomEvent('madbi:specialist-chat',{detail:{id:name.slice(7), cell:run.id, number, name:customModels.find(m=>m.id === name.slice(7))?.name ?? ''}})); }
             try { onUpdate(await json(`/api/analyses/${analysisId}/ai-runs/${run.id}/specialist-plan`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})})); }
             catch (failure) { setPickError(failure.message); } }}>
           <option value="">전문 에이전트 붙이기</option><option value="timestral">시계열 예측 · Timestral</option>

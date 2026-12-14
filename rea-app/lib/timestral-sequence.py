@@ -9,7 +9,9 @@ How the method is chosen (no future value ever reaches a forecast):
   The later half of the origins is the judge; the method is chosen only on origins whose guesses end before the
   first judge origin. The chosen method passes if, on the judge origins, its error is at least 10% below the plain
   mean of all past values and it is better on at least half of them. If it does not pass, the forecast uses the mean.
-Nothing is fitted to the checkpoint: Timestral only reads the values it is given."""
+Nothing is fitted to the checkpoint: Timestral only reads the values it is given.
+MadTime (MadDL, our own experimental network in <engine>/madtime_v1) joins as one more candidate when its files are present
+and their checksums match; it is judged exactly like the others and is used only when it wins."""
 import json
 import os
 from pathlib import Path
@@ -38,6 +40,23 @@ verify()
 torch.set_num_threads(1)
 torch.manual_seed(0)
 engine = TimestralForecaster.from_pretrained(ENGINE / ".local/checkpoint", device="cpu", local_files_only=True, token=False)
+
+# MadTime: optional. Missing or changed files leave it out; the forecast never depends on it being there.
+MADTIME, MT_CFG, MT_NOTE = None, {}, ""
+MT_DIR = Path(sys.argv[1]) / "madtime_v1"
+if MT_DIR.is_dir():
+    try:
+        import hashlib
+        manifest = json.loads((MT_DIR / "manifest.json").read_text(encoding="utf-8"))
+        if set(manifest) != {"model.pt", "madtime_net.py", "config.json"} or any(
+                hashlib.sha256((MT_DIR / f).read_bytes()).hexdigest() != h for f, h in manifest.items()):
+            raise ValueError("checksum")
+        sys.path.insert(0, str(MT_DIR))
+        import madtime_net
+        MT_CFG = json.loads((MT_DIR / "config.json").read_text(encoding="utf-8"))
+        MADTIME = madtime_net.load(MT_DIR, MT_CFG)
+    except Exception:
+        MADTIME, MT_NOTE = None, "MadTime 파일을 확인하지 못해 이번에는 후보에서 뺌"
 doc = json.load(sys.stdin)
 N = int(doc["horizon"])
 series = {k: [float(v) for v in vals] for k, vals in doc["series"].items()}
@@ -80,6 +99,19 @@ METHODS = {
     "timestral": ("Timestral(사전학습 모델)", lambda p, h: timestral(p, h)["p50"]),
     "blend": ("혼합(전체 평균 + Timestral)", lambda p, h: (np.full(h, np.mean(p)) + timestral(p, h)["p50"]) / 2),
 }
+mt_cache = {}
+def madtime(past, h):
+    """Next h values from MadTime; beyond its 8 steps it reads its own guesses back in, 8 at a time."""
+    key = (tuple(past), h)
+    if key not in mt_cache:
+        seq, out = list(past), []
+        while len(out) < h:
+            nxt = madtime_net.median(MADTIME, [seq])[0].tolist()
+            out += nxt; seq += nxt
+        mt_cache[key] = np.array(out[:h], dtype=float)
+    return mt_cache[key]
+if MADTIME is not None:
+    METHODS["madtime"] = ("MadTime(MadDL · 실험)", madtime)
 BASE = "mean"
 h = min(N, 8)
 
@@ -95,6 +127,12 @@ for name, vals in series.items():
     if len(choose) < 3:
         choose = origins[:len(origins) // 2]
     plans[name] = (choose, judge)
+
+if MADTIME is not None:      # every past origin in one batch: the same numbers as one at a time, much faster
+    keys = [(name, t) for name, (c, j) in plans.items() for t in sorted(set(c) | set(j))]
+    guesses = madtime_net.median(MADTIME, [series[n][:t] for n, t in keys])
+    for (n, t), g in zip(keys, guesses):
+        mt_cache[(tuple(series[n][:t]), h)] = np.asarray(g[:h], dtype=float)
 
 err = {m: {} for m in METHODS}        # err[m][(name, t)] = absolute errors over the h steps
 resid = {m: [] for m in METHODS}      # actual - guess, for the range
@@ -148,6 +186,9 @@ stats.append({"label": "예측에 쓴 방법", "value": label(used),
               "note": (f"후보 {len(METHODS)}개를 앞쪽 시점에서 맞혀 보고 고름" + ("" if used == chosen else f" · 고른 {label(chosen)}이(가) 뒤쪽 시점에서 미달해 기준으로 예측"))})
 stats.append({"label": "Timestral은 몇 위였나", "value": f"{len(METHODS)}개 중 {sorted(METHODS, key=lambda m: score_judge[m]).index('timestral') + 1}위",
               "note": f"뒤쪽 시점의 한 회 평균 오차 {r2(score_judge['timestral']):g} · 전체 평균 {r2(score_judge[BASE]):g}"})
+if "madtime" in METHODS:
+    stats.append({"label": "MadTime(실험)은 몇 위였나", "value": f"{len(METHODS)}개 중 {sorted(METHODS, key=lambda m: score_judge[m]).index('madtime') + 1}위",
+                  "note": f"뒤쪽 시점의 한 회 평균 오차 {r2(score_judge['madtime']):g} · Timestral {r2(score_judge['timestral']):g} · 직접 학습한 MadDL 실험 모델"})
 if len(names) == 2:
     a, b = names
     truth, said = look[a]["actual"] - look[b]["actual"], look[a][used] - look[b][used]
@@ -200,9 +241,11 @@ output = {
                     "범위는 이 방법이 과거에 실제로 틀린 폭(10~90%)으로 정함 · 합계의 범위는 그 퍼짐을 회마다 따로 뽑아 더한 것(회차끼리 서로 독립이라고 가정)",
                     f"과거 오차의 치우침(한 회 평균 {bias:+.2f})은 범위에 넣지 않음: {'+면 실제가 예측보다 높았다는 뜻'}",
                     "회차 사이의 쉬는 기간, 규정·조직·환경의 변화는 반영하지 않음",
-                    "Timestral은 사전학습 모델을 그대로 씀(이 자료로 다시 학습하지 않음)"],
+                    "Timestral은 사전학습 모델을 그대로 씀(이 자료로 다시 학습하지 않음)"] +
+                   (["MadTime은 직접 설계·학습한 MadDL 실험 모델 · 이 자료로 다시 학습하지 않음 · 8회보다 멀리는 자기 예측을 이어 붙여 예측"] if "madtime" in METHODS else []),
     "notes": ([f"검증 미달: 고른 {label(chosen)}이(가) 전체 평균보다 충분히 낫지 않아 전체 평균으로 예측했습니다."] if passed is False else []) +
              ([f"순서나 값이 비어 제외한 행 {doc.get('skipped')}개"] if doc.get("skipped") else []) +
+             ([f"MadTime(MadDL · 실험) 포함 · 학습 {MT_CFG.get('train_minutes')}분 · {MT_CFG.get('exported')} 내보냄"] if "madtime" in METHODS else ([MT_NOTE] if MT_NOTE else [])) +
              [f"Timestral-5M 포함 · 이 Mac에서 실행 · {int((time.time() - started) * 1000)}ms"],
 }
 print(json.dumps({"kind": "sequence", "output": output}, ensure_ascii=False, allow_nan=False))

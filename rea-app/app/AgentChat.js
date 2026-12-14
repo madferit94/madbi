@@ -375,11 +375,16 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
   }
   // Question → analysis. The server decides the size of the request (one cell, a plan of several,
   // a change to a cell made here) and runs it; a question that needs no calculation falls back to chat().
-  async function analyzeTurn(question) {
+  async function analyzeTurn(question, forced) {
     const controller = new AbortController();
     controller.job = analysisId;
     active.current = controller;
     setBusy(true); setSendError(''); setDraft(d=>d.trim() === question ? '' : d); setView('chat');
+    // The last answer asked for a missing specialist setting: this message is the answer, so the settings decided so far go along.
+    const lastAgent = [...latest.current.turns].reverse().find(t=>t.role === 'agent');
+    const la = lastAgent?.analysis?.analysisId === analysisId && lastAgent.analysis.specialist && !lastAgent.analysis.ran ? lastAgent.analysis : null;
+    const pending = forced ?? (la?.missing?.length ? {id:la.specialist, cell:la.cell ?? null, inputs:la.inputs ?? {}, ask:la.ask ?? ''}
+      : la?.inputs ? {id:la.specialist, cell:la.cell ?? null, inputs:la.inputs, ask:'', ready:true} : null);
     const madeIds = latest.current.turns.flatMap(t=>t.analysis?.analysisId === analysisId ? t.analysis.cells.filter(c=>!c.proposed).map(c=>c.id) : []);
     const before = latest.current.turns.length;
     edit(c=>({...c, title:c.title || question.slice(0,60), updatedAt:Date.now(),
@@ -392,7 +397,7 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
       const level = {low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max'}[setting.effort];
       const settings = await json('/api/settings');
       const response = await fetch(`/api/analyses/${analysisId}/converse`,{method:'POST',headers:{'Content-Type':'application/json'}, signal:controller.signal,
-        body:JSON.stringify({question, agent, madeIds, ...(expertSpec ? {specialist:expertSpec.id} : {}), count:settings?.settings?.exploreCount ?? 4, share:{sample:useSchema, wiki:useWiki},
+        body:JSON.stringify({question, agent, madeIds, ...(expertSpec ? {specialist:expertSpec.id} : {}), ...(pending ? {pending} : {}), count:settings?.settings?.exploreCount ?? 4, share:{sample:useSchema, wiki:useWiki},
           model:agent === 'antigravity' ? (setting.model ? (level ? `${setting.model} (${level})` : setting.model) : undefined) : setting.model || undefined,
           effort:agent === 'antigravity' ? undefined : setting.effort || undefined})});
       if (!response.ok || !response.body) throw Error((await response.json().catch(()=>null))?.error || '보내지 못했습니다.');
@@ -410,10 +415,15 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
           if (item.type === 'status') patchLast(t=>({...t, status:item.text}));
           if (item.type === 'route') { if (item.kind === 'answer') fallback = true;
             // A custom specialist fits: the agent proposes it, the user checks the inputs and runs it.
-            else if (item.kind === 'specialist' && item.mode) { patchLast(t=>({...t, text:item.unread ? `**${item.name}** 입력을 요청에서 읽어 내지 못했습니다. 아래 버튼으로 입력 창을 열어 직접 골라 주세요.`
-                : `**${item.name}** · ${item.cellNumber ? `셀 ${String(item.cellNumber).padStart(2,'0')}의 결과` : '원본 전체'}로 실행할 입력을 채웠습니다.${item.note ? ' ' + item.note : ''}\n\n입력 창에서 확인하고 실행하면 결과가 노트북 셀로 저장됩니다.`,
-                analysis:{...t.analysis, kind:'specialist', specialist:item.id, specialistName:String(item.name ?? '').split(' · ')[0], inputs:item.inputs, cell:item.cell}}));
-              window.dispatchEvent(new CustomEvent('madbi:specialist-open',{detail:{id:item.id, cell:item.cell ?? undefined, inputs:item.inputs ?? {}}})); }
+            else if (item.kind === 'specialist-stop') patchLast(t=>({...t, text:`**${String(item.name ?? '').split(' · ')[0]}** 설정을 그만뒀어요. 다른 요청을 말씀해 주세요.`, analysis:undefined}));
+            else if (item.kind === 'specialist' && item.mode) { const name = String(item.name ?? '').split(' · ')[0];
+              const from = item.cellNumber ? `셀 ${String(item.cellNumber).padStart(2,'0')}의 결과` : '원본 전체';
+              const shown = Array.isArray(item.shown) ? item.shown : [];
+              const lines = shown.map(s=>`- ${s.label}: ${s.value}${s.byDefault ? ' (기본값)' : ''}`).join('\n');
+              patchLast(t=>({...t, text:item.missing?.length
+                  ? `**${name}**로 할게요. ${item.ask}` + (lines ? `\n\n지금까지 정한 것 (${from}):\n${lines}` : '')
+                  : `**${name}** · ${from}로 이렇게 할게요.${item.note ? ' ' + item.note : ''}` + (lines ? `\n\n${lines}` : '') + `\n\n아래 **실행**을 누르면 계산하고, 결과는 노트북 셀로 저장됩니다. 바꿀 것이 있으면 말로 알려 주세요.`,
+                analysis:{...t.analysis, kind:'specialist', specialist:item.id, specialistName:name, inputs:item.inputs, cell:item.cell, missing:item.missing ?? [], ask:item.ask ?? '', shown}})); }
             else if (item.kind === 'specialist') patchLast(t=>({...t, text:`전문 에이전트 **${item.name}**(으)로 볼 수 있는 질문입니다. ${item.summary}\n\n아래 버튼을 누르면 입력을 확인하는 창이 열립니다. 거기서 실행해야 계산이 시작되고, 결과는 노트북 셀로 저장됩니다.`, analysis:{...t.analysis, kind:'specialist', specialist:item.id, specialistName:String(item.name ?? '').split(' · ')[0]}}));
             else patchAnalysis(a=>({...a, kind:item.kind})); }
           // A cell is revised by the agent that wrote it, with that agent's default model.
@@ -449,6 +459,45 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
     edit(c=>({...c, updatedAt:Date.now()}));
     persist(latest.current);
   }
+  // A specialist picked on a cell (‘전문 에이전트 붙이기’): the conversation starts here, on that cell's result.
+  const pickRef = useRef(null);
+  pickRef.current = detail => { if (!analysisId || !detail?.id) return;
+    if (busy) return setSendError('지금 하는 작업이 끝난 뒤에 전문 에이전트를 골라 주세요.');
+    setSendError(''); setView('chat');
+    analyzeTurn(`셀 ${String(detail.number ?? '').padStart(2,'0')}의 결과로 ${String(detail.name || '전문 에이전트').split(' · ')[0]} 실행`, {id:detail.id, cell:detail.cell ?? null, inputs:{}, ask:''}); };
+  useEffect(()=>{ const take = e => pickRef.current?.(e.detail);
+    window.addEventListener('madbi:specialist-chat', take); return ()=>window.removeEventListener('madbi:specialist-chat', take); },[]);
+  // "이렇게 할게요" → 실행: the settings decided in the conversation go straight to the specialist (no form).
+  async function runSpecialist(index) {
+    const turn = latest.current.turns[index], a = turn?.analysis;
+    if (!a?.specialist || a.missing?.length || a.ran || busy) return;
+    const patchTurn = change => edit(c=>({...c, turns:c.turns.map((t,i)=>i === index ? change(t) : t)}));
+    const controller = new AbortController();
+    controller.job = a.analysisId;                  // ■ cancels this analysis's job on the server; a cancelled run saves nothing
+    active.current = controller;
+    setBusy(true); setSendError(''); patchTurn(t=>({...t, status:'계산하는 중…', state:'streaming', analysis:{...t.analysis, runError:undefined}}));
+    try {
+      const response = await fetch(`/api/analyses/${a.analysisId}/specialists`,{method:'POST',headers:{'Content-Type':'application/json'}, signal:controller.signal,
+        body:JSON.stringify({id:a.specialist, inputs:a.inputs ?? {}, ...(a.cell ? {cell:a.cell} : {}), agent, model:agent === 'antigravity' ? undefined : setting.model || undefined, effort:agent === 'antigravity' ? undefined : setting.effort || undefined})});
+      const made = await response.json().catch(()=>null);
+      if (made?.cancelled) throw Object.assign(Error('중단했습니다. 저장된 셀은 없습니다.'), {stopped:true});
+      if (!response.ok || !made?.id) throw Error(made?.error || '실행하지 못했습니다.');
+      window.dispatchEvent(new CustomEvent('madbi:specialist-run',{detail:{run:made, own:true}}));
+      setNotebooks(n=>({...n, [a.analysisId]:[...(n[a.analysisId] ?? []).filter(r=>r.id !== made.id), made]}));
+      patchTurn(t=>({...t, status:undefined, state:'done', analysis:{...t.analysis, ran:true, cells:[...(t.analysis.cells ?? []).filter(c=>c.id !== made.id), {id:made.id}]}}));
+    } catch (failure) {
+      const stopped = controller.signal.aborted || failure.stopped;
+      patchTurn(t=>({...t, status:undefined, state:'done', analysis:{...t.analysis, runError:stopped ? '중단했습니다. 저장된 셀은 없습니다.' : failure.message}}));
+    } finally { if (active.current === controller) active.current = null; setBusy(false); persist(latest.current); }
+  }
+  // Run from the form opened with ‘직접 설정’: the result belongs to the proposal it was opened from.
+  useEffect(()=>{ const take = e => { const d = e.detail; if (d?.own || typeof d?.proposal !== 'string' || !d.run?.id) return;
+      const [conversationId, at] = d.proposal.split(':'), index = Number(at);
+      if (latest.current.id !== conversationId || latest.current.turns[index]?.analysis?.specialist === undefined) return;
+      setNotebooks(n=>({...n, [d.run.analysisId]:[...(n[d.run.analysisId] ?? []).filter(r=>r.id !== d.run.id), d.run]}));
+      edit(c=>({...c, turns:c.turns.map((t,i)=>i === index ? {...t, analysis:{...t.analysis, ran:true, runError:undefined, cells:[...(t.analysis.cells ?? []).filter(x=>x.id !== d.run.id), {id:d.run.id}]}} : t)}));
+      persist(latest.current); };
+    window.addEventListener('madbi:specialist-run', take); return ()=>window.removeEventListener('madbi:specialist-run', take); },[]);   // eslint-disable-line react-hooks/exhaustive-deps
   function stop() {
     setQueue([]);   // stopping also drops what was waiting; nothing runs behind the user's back
     const controller = active.current;
@@ -625,9 +674,17 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
             {turn.analysis?.skipped.map((line,i)=><small key={i}>건너뜀: {line}</small>)}
             {/* One cell: its answer is inside the card (turn.text keeps a copy for other agents). A plan: the summary goes below the cards. */}
             {turn.text && (!turn.analysis || turn.analysis.plan || turn.analysis.specialist) ? <Markdown text={turn.text}/> : null}
-            {turn.analysis?.specialist && turn.state !== 'streaming' && <button type="button" className="small primary-ghost" disabled={turn.analysis.analysisId !== analysisId}
-              title={turn.analysis.analysisId !== analysisId ? '이 제안을 받은 분석을 열어야 실행할 수 있습니다' : '입력을 확인하는 창을 엽니다(아직 실행하지 않음)'}
-              onClick={()=>window.dispatchEvent(new CustomEvent('madbi:specialist-open',{detail:{id:turn.analysis.specialist, ...(turn.analysis.inputs ? {inputs:turn.analysis.inputs, cell:turn.analysis.cell ?? undefined} : {})}}))}>{turn.analysis.specialistName || '전문 에이전트'} 입력 확인</button>}
+            {turn.analysis?.specialist && turn.state !== 'streaming' && <span className="specialist-actions">
+              {!turn.analysis.missing?.length && turn.analysis.inputs && <button type="button" className="small primary" disabled={busy || turn.analysis.ran || turn.analysis.analysisId !== analysisId}
+                title={turn.analysis.analysisId !== analysisId ? '이 제안을 받은 분석을 열어야 실행할 수 있습니다' : '위 설정으로 바로 계산합니다(결과는 노트북 셀로 저장)'}
+                aria-label={`${turn.analysis.specialistName ?? '전문 에이전트'} ${turn.analysis.ran ? '실행함' : '실행'}`}
+                onClick={()=>runSpecialist(index)}>{turn.analysis.ran ? '실행함' : '실행'}</button>}
+              <button type="button" className="small" disabled={turn.analysis.analysisId !== analysisId}
+                title="입력 창을 열어 설정을 직접 고칩니다(아직 실행하지 않음)"
+                aria-label={`${turn.analysis.specialistName ?? '전문 에이전트'} 직접 설정`}
+                onClick={()=>window.dispatchEvent(new CustomEvent('madbi:specialist-open',{detail:{id:turn.analysis.specialist, proposal:`${conversation.id}:${index}`, ...(turn.analysis.inputs ? {inputs:turn.analysis.inputs, cell:turn.analysis.cell ?? undefined} : {})}}))}>직접 설정</button>
+              {turn.analysis.runError && <small className="error">{turn.analysis.runError}</small>}
+            </span>}
             {turn.analysis?.specialist && turn.state !== 'streaming' && expert !== turn.analysis.specialist && turn.analysis.analysisId === analysisId && specialists.some(s=>s.id === turn.analysis.specialist) &&
               <button type="button" className="small" title="켜 두면 다음 요청도 이 전문 에이전트로 실행합니다(끌 때까지)" onClick={()=>setExpert(turn.analysis.specialist)}>이 전문 모드로 이어가기</button>}
             {turn.state === 'streaming' && (turn.analysis ? <span className="typing">{turn.status ?? '분석 중…'}</span> : !turn.text && <span className="typing">답변 작성 중…</span>)}
@@ -692,7 +749,7 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
         <label><span>전문 모드</span><select aria-label="전문 모드" value={expert ?? ''} disabled={busy} onChange={e=>setExpert(e.target.value || null)}>
           <option value="">끔 · 일반 분석</option>{specialists.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
         {expertSpec && <button type="button" className="small" disabled={busy} onClick={()=>setExpert(null)}>끄기</button>}
-        {expertSpec && <small>켜져 있는 동안 요청은 {expertSpec.name.split(' · ')[0]}(으)로 실행합니다. 전처리·일반 분석은 끄고 하세요.</small>}</div>}
+        {expertSpec && <small>켜져 있는 동안 {expertSpec.name.split(' · ')[0]}에 맞는 요청은 설정을 대화로 정해 실행합니다. 표·차트 같은 일반 요청도 그대로 할 수 있어요.</small>}</div>}
       {sendError && <p className="agent-warn" role="alert">{sendError}</p>}
       {queue.length > 0 && <ol className="agent-queue" aria-label="대기 중인 요청">{queue.map((q,i)=><li key={i}><span>대기 {i+1}</span><p title={q}>{q}</p>
         <button type="button" aria-label={'대기 '+(i+1)+' 취소'} title="이 요청 취소" onClick={()=>setQueue(list=>list.filter((_,k)=>k !== i))}>×</button></li>)}</ol>}

@@ -10,7 +10,7 @@ const json = (url, init) => fetch(url,{cache:'no-store',...init}).then(async r=>
 const fits = (c, want) => !want || (want === 'date' ? /DATE|TIMESTAMP/.test(c.type) : want === 'number' ? /INT|DOUBLE|DECIMAL|FLOAT|REAL/.test(c.type) : /VARCHAR/.test(c.type));
 const currentAnalysis = () => /^\/analysis\/([a-f0-9-]{36})/.exec(window.location.pathname)?.[1] ?? null;
 
-function RunForm({spec, analysisId, onClose, names = {}, cell = null, cells = [], preset = null}) {
+function RunForm({spec, analysisId, onClose, names = {}, cell = null, cells = [], preset = null, proposal = null}) {
   // What the specialist works on: the whole source, or the result of a cell that already cleaned and shaped the data.
   const [from,setFrom] = useState(cell ?? '');
   const usable = spec.builtin ? [] : cells;
@@ -45,7 +45,8 @@ function RunForm({spec, analysisId, onClose, names = {}, cell = null, cells = []
       const agent = prefs?.agent ?? 'codex', setting = prefs?.[agent] ?? {};
       const made = await json(`/api/analyses/${analysisId}/specialists`,{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({id:spec.id, inputs:values, ...(from ? {cell:from} : {}), agent, model:agent === 'antigravity' ? undefined : setting.model || undefined, effort:agent === 'antigravity' ? undefined : setting.effort || undefined})});
-      window.dispatchEvent(new CustomEvent('madbi:specialist-run',{detail:{run:made}}));
+      // proposal: the chat proposal this form was opened from (‘직접 설정’), so the chat can mark it as run
+      window.dispatchEvent(new CustomEvent('madbi:specialist-run',{detail:{run:made, ...(proposal ? {proposal} : {})}}));
       onClose();
     } catch (failure) { setError(failure.message); setBusy(false); }
   }
@@ -99,7 +100,7 @@ export default function SpecialistMenu({engines}) {
   useEffect(()=>{ const take = e => { const d = e.detail; if (d?.analysisId !== currentAnalysis() || !Array.isArray(d.runs)) return;
       setCells(d.runs.map((r,i)=>({r,i})).filter(({r})=>r.kind !== 'note' && r.result?.rows?.length && !r.custom).map(({r,i})=>({id:r.id, number:i+1, title:String(r.title ?? '').slice(0, 40), columns:r.result.columns, rows:r.result.rows.slice(0, 50)}))); };
     window.addEventListener('madbi:runs', take); return ()=>window.removeEventListener('madbi:runs', take); },[]);
-  useEffect(()=>{ const take = e => { const spec = list?.custom.find(s=>s.id === e.detail?.id), analysisId = currentAnalysis(); if (spec && analysisId) setChosen({spec, analysisId, cell:e.detail.cell ?? null, preset:e.detail.inputs ?? null, stamp:e.detail.inputs ? Date.now() : 0}); };
+  useEffect(()=>{ const take = e => { const spec = list?.custom.find(s=>s.id === e.detail?.id), analysisId = currentAnalysis(); if (spec && analysisId) setChosen({spec, analysisId, cell:e.detail.cell ?? null, preset:e.detail.inputs ?? null, stamp:e.detail.inputs ? Date.now() : 0, proposal:e.detail.proposal ?? null}); };
     window.addEventListener('madbi:specialist-open', take); return ()=>window.removeEventListener('madbi:specialist-open', take); },[list]);
   useEffect(()=>{ if (!open) return; const away = e => { if (!wrap.current?.contains(e.target)) setOpen(false); };
     document.addEventListener('mousedown', away); return ()=>document.removeEventListener('mousedown', away); },[open]);
@@ -127,6 +128,6 @@ export default function SpecialistMenu({engines}) {
       {note && <p role="status">{note}</p>}
       <p><small>고르면 입력을 확인하는 창이 뜨고, 승인하면 이 Mac에서 실행해 결과를 새 셀로 저장합니다.</small></p>
     </div>}
-    {chosen && <RunForm key={chosen.spec.id + (chosen.cell ?? '') + (chosen.stamp ?? '')} preset={chosen.preset ?? null} spec={chosen.spec} analysisId={chosen.analysisId} cell={chosen.cell ?? null} cells={cells} names={Object.fromEntries((list?.custom ?? []).map(s=>[s.id, s.name]))} onClose={()=>setChosen(null)}/>}
+    {chosen && <RunForm key={chosen.spec.id + (chosen.cell ?? '') + (chosen.stamp ?? '')} preset={chosen.preset ?? null} proposal={chosen.proposal ?? null} spec={chosen.spec} analysisId={chosen.analysisId} cell={chosen.cell ?? null} cells={cells} names={Object.fromEntries((list?.custom ?? []).map(s=>[s.id, s.name]))} onClose={()=>setChosen(null)}/>}
   </span>;
 }

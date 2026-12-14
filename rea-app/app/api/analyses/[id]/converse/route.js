@@ -18,6 +18,8 @@ export async function POST(request, {params}) {
     emit.cancelled = () => job.cancelled;
     let failure = null;
     try { await converse(id, {question: body.question, agent: body.agent, model: body.model, effort: body.effort, madeIds: body.madeIds, count: body.count, specialist: body.specialist,
+      // the settings a specialist conversation has decided so far (the last turn asked for one more)
+      pending: body.pending && typeof body.pending === 'object' ? {id: String(body.pending.id ?? ''), cell: typeof body.pending.cell === 'string' ? body.pending.cell : null, inputs: body.pending.inputs && typeof body.pending.inputs === 'object' ? body.pending.inputs : {}, ask: String(body.pending.ask ?? '').slice(0, 300), ready: body.pending.ready === true} : undefined,
       share: {sample: body.share?.sample !== false, wiki: body.share?.wiki !== false}}, emit); send({type:'done'}); }
     catch (error) { failure = error.user ? error.message : '분석을 실행하지 못했습니다. (원인: ' + String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 160) + ')'; if (!error.user) console.error('analysis failed:', error); send({type:'error', message: failure, cancelled: job.cancelled}); }
     finally { finishJob(id, job, failure); try { controller.close(); } catch {} }
