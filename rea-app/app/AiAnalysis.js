@@ -14,6 +14,7 @@ import {applyTableView} from '../lib/table-view.mjs';
 import RoundSettings, {postComparison} from './RoundSettings';
 
 import PatternChart, {patternNames} from './PatternChart';
+import SaveChart from './SaveChart';
 import Icon from './Icon';
 import {CHART_TYPES, isDistributionChart, isExtendedChart, isSingleValueChart, MAX_BINS, MIN_BINS, numericChartColumns} from '../lib/chart-config.mjs';
 import {useEffect, useMemo, useRef, useState} from 'react';
@@ -66,6 +67,17 @@ function HideSwitches() {
     <button type="button" className="link small-link notebook-export" aria-pressed={off.tables} title="셀마다 아래에 나오는 결과 표를 모두 숨깁니다(차트·해석은 그대로)" onClick={()=>flip('tables')}>{off.tables ? '결과 표 보이기' : '결과 표 숨기기'}</button>
     <button type="button" className="link small-link notebook-export" aria-pressed={off.source} onClick={()=>flip('source')}>{off.source ? '원본 표 보이기' : '원본 표 숨기기'}</button></>;
 }
+// Rounds, parameters and extra tables: needed now and then, so they wait behind one line and open by themselves once in use.
+function SetupBox({auto, children}) {
+  const [open,setOpen] = useState(null);   // null = follow `auto`
+  useEffect(()=>{ const show = ()=>setOpen(true); window.addEventListener('madbi:add-data', show);
+    const drop = e => { if ([...(e.dataTransfer?.types ?? [])].includes('Files')) setOpen(true); }; window.addEventListener('drop', drop, true);
+    return ()=>{ window.removeEventListener('madbi:add-data', show); window.removeEventListener('drop', drop, true); }; },[]);
+  const shown = open ?? auto;
+  return <div className={'setup-box' + (shown ? ' is-open' : '')}>
+    <button type="button" className="link small-link setup-toggle" aria-expanded={shown} onClick={()=>setOpen(!shown)}>{shown ? '▾' : '▸'} 자료 설정 <small>새 파일로 갱신 · 파라미터 · 추가 표</small></button>
+    <div hidden={!shown}>{children}</div></div>;
+}
 function Table({result, csvHref, extra, tones, totals, display, formatNumber:own, storeKey = null}) {
   // A column with its own format (table tools) is written that way; the rest follow Settings.
   const written = (v, j) => display?.[j] ? formatSpec(v, display[j]) : own ? own(v) : formatCell(v, result.columns[j]);
@@ -87,7 +99,7 @@ function Table({result, csvHref, extra, tones, totals, display, formatNumber:own
   const shownOrder = order.slice(0, 200);
   const rows = shownOrder.map(i => result.rows[i]);
   return <div className="grid result-table"><table>
-    <thead><tr>{result.columns.map((c,i)=><th key={c} className="sortable" title={c + ' · 눌러서 정렬'} style={sized(i)}
+    <thead><tr>{result.columns.map((c,i)=><th key={c} className={'sortable' + (typeof result.rows.find(r=>r[i] !== null)?.[i] === 'number' ? ' num' : '')} title={c + ' · 눌러서 정렬'} style={sized(i)}
       aria-sort={sort?.col === i ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined}
       onClick={()=>setSort(s=>s?.col === i ? (s.dir === 1 ? {col:i, dir:-1} : null) : {col:i, dir:1})}>
       {c}{sort?.col === i ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}
@@ -397,7 +409,7 @@ function ChartEditor({run, analysisId, onUpdate}) {
         {seriesChoices.length>0 && current.type !== 'donut' && current.type !== 'waterfall' && <label>{current.type === 'heatmap' ? '세로 열' : '구분(계열)'} <select disabled={busy} value={current.series ?? ''} onChange={e=>save({...current,series:e.target.value || undefined,y:e.target.value ? current.y.slice(0,1) : current.y})}>
           {current.type !== 'heatmap' && <option value="">없음</option>}{seriesChoices.map(c=><option key={c}>{c}</option>)}</select></label>}
       </>}
-      {current.type === 'bar' && <label>세로축 <select aria-label="세로축 시작" disabled={busy} value={current.zero === true ? 'zero' : current.zero === false ? 'close' : ''}
+      {['bar','line','scatter'].includes(current.type) && <label>세로축 <select aria-label="세로축 시작" disabled={busy} value={current.zero === true ? 'zero' : current.zero === false ? 'close' : ''}
         onChange={e=>{ const {zero:_, ...rest} = current; save(e.target.value ? {...rest, zero:e.target.value === 'zero'} : rest); }}>
         <option value="">자동</option><option value="zero">0부터</option><option value="close">차이 확대</option></select></label>}
     </div>
@@ -414,12 +426,18 @@ function useExamples(analysisId) {
     const date = cols.find(c=>/^(DATE|TIMESTAMP)/.test(c.type))?.name;
     // ID-like columns (order_id, 고객번호 …) make useless groups; prefer a text column with few distinct values.
     const idLike = name => /(^|[_\s-])(id|no|key|code)$|^id$|번호$|코드$|아이디$/i.test(name);
-    const nums = cols.filter(c=>/^(BIGINT|DOUBLE|INTEGER|DECIMAL|HUGEINT|FLOAT|SMALLINT)/.test(c.type) && !idLike(c.name)).map(c=>c.name);
+    // Years, seasons and 0/1 marks are numbers in the file but not amounts: ‘시즌 합계’ means nothing.
+    const numeric = cols.filter(c=>/^(BIGINT|DOUBLE|INTEGER|DECIMAL|HUGEINT|FLOAT|SMALLINT)/.test(c.type) && !idLike(c.name));
+    const timeLike = name => /(^|[_\s-])(year|season|month|quarter|week|day|yr)$|연도$|년도$|시즌$|^년$|^월$|분기$|주차$/i.test(name);
+    const markLike = name => /^(is|has|flag)[_\s-]|_or_|[_\s-](yn|flag)$|여부$/i.test(name);
+    const step = numeric.find(c=>timeLike(c.name))?.name;
+    const nums = numeric.filter(c=>!timeLike(c.name) && !markLike(c.name)).map(c=>c.name);
+    const how = name => /sales|revenue|amount|qty|quantity|cost|profit|orders|매출|금액|수량|비용|이익|건수|판매|주문/i.test(name) ? '합계' : '평균';
     const cat = (cols.find(c=>c.type === 'VARCHAR' && c.values?.length >= 2) ?? cols.find(c=>c.type === 'VARCHAR' && !idLike(c.name)))?.name;
     const num = nums[0];
     setExamples([
-      date && num && `월별 ${num} 합계 추이를 선 차트로`,
-      cat && num && `${cat}별 ${num} 합계를 큰 순서로 막대로`,
+      date && num ? `월별 ${num} ${how(num)} 추이를 선 차트로` : step && num && `${step}별 ${num} ${how(num)} 추이를 선 차트로`,
+      cat && num && `${cat}별 ${num} ${how(num) === '합계' ? '합계를' : '평균을'} 큰 순서로 막대로`,
       cat && nums[1] && `${cat}별 ${num}와 ${nums[1]}를 함께 비교해줘`,
       num && `${num} 분포를 구간별 막대로 보여주고 튀는 값을 알려줘`,
     ].filter(Boolean));
@@ -429,7 +447,7 @@ function useExamples(analysisId) {
 // Empty notebook: auto explore, or example requests.
 function StarterCard({examples, onPick, onExplore}) {
   return <div className="starter-card">
-    <p><b>무엇부터 볼까요?</b> 오른쪽 대화 칸에 말로 요청하거나(예시를 누르면 거기에 들어갑니다), 자동 탐색에 맡기세요. 코드를 직접 쓰려면 아래 ‘+ 코드 셀’.</p>
+    <p><b>무엇부터 볼까요?</b> 오른쪽 대화 칸에 말로 물어보세요. 막막하면 아래 예시를 누르거나 ‘자동 탐색’에 맡기세요.</p>
     <div className="starter-actions">
       <button type="button" className="primary small" onClick={onExplore} title="에이전트가 질문 몇 개를 골라 셀로 실행합니다(개수는 설정에서 변경, 약 1~2분)"><Icon name="compass"/> 자동 탐색</button>
       {examples.slice(0, 3).map(e=><button type="button" key={e} className="chip" onClick={()=>onPick(e)}>{e}</button>)}
@@ -745,31 +763,46 @@ function useRecolor(analysisId, run, onUpdate, index = null) {
 }
 function SpecialistFigure({run, index, figure, analysisId, onUpdate}) {
   const recolor = useRecolor(analysisId, run, onUpdate, index);
-  return <figure className="custom-chart"><figcaption>{figure.title}</figcaption><ResultChart result={{columns:figure.columns, rows:figure.rows}} chart={figure.chart} onColor={analysisId && onUpdate ? recolor : null}/></figure>;
+  return <figure className="custom-chart" data-chart-box><figcaption>{figure.title}</figcaption><ResultChart result={{columns:figure.columns, rows:figure.rows}} chart={figure.chart} onColor={analysisId && onUpdate ? recolor : null}/><SaveChart title={[run.title, figure.title].filter(Boolean).join(' · ')} className="link small-link"/></figure>;
 }
-function CustomSpecialist({run, origin, analysisId, onUpdate}) {
-  const r = run.specialistResult;
+// How far a checked result may be trusted, in one everyday phrase.
+const TRUST = v => v?.passed === true ? ['yes', '참고할 만해요'] : v?.passed === false ? ['no', '아직 믿기 어려워요'] : ['unknown', '큰 흐름만 참고하세요'];
+function CustomSpecialist({run, origin, analysisId, onUpdate, children = null}) {
+  const r = run.specialistResult, simple = r.simple;
   const [code,setCode] = useState(null);
-  return <section className="specialist-card custom-specialist" aria-label={'전문 에이전트 ' + r.name}>
-    <header><Icon name="layers"/> 전문 에이전트 · {r.name} <small>{r.model ? '모델' : '계산'} · v{r.version} · {r.origin === 'local' ? '이 Mac에 추가함' : '직접 설계한 모델'} · {(r.ms/1000).toFixed(1)}초</small></header>
-    {r.validation && <p className="custom-validation" data-ok={r.validation.passed === true ? 'yes' : r.validation.passed === false ? 'no' : 'unknown'}>
+  const check = r.validation
+    ? <p className="custom-validation" data-ok={r.validation.passed === true ? 'yes' : r.validation.passed === false ? 'no' : 'unknown'}>
       {/* A specialist with several checks words its own heading (“검증 3개 중 2개 통과”); otherwise pass / below the bar. */}
-      <b>{r.validation.label.startsWith('검증 ') ? r.validation.label : r.validation.passed === true ? '검증 통과' : r.validation.passed === false ? '검증 미달' : '검증'}</b> {r.validation.label.startsWith('검증 ') ? '' : r.validation.label + ': '}{r.validation.value}{r.validation.baseline && <small className="custom-validation-detail">{r.validation.baseline}</small>}</p>}
-    {!r.validation && <p className="custom-validation" data-ok="unknown"><b>검증 없음</b> 이 전문 에이전트는 검증 결과를 내지 않았습니다.</p>}
-    <p className="custom-inputs"><small>{r.from ? <>실행에 사용한 자료 · {origin === 'gone' ? <span>셀 {String(r.from.number).padStart(2,'0')} · {r.from.title}(지금은 지워진 셀)</span> : <button type="button" className="link" onClick={()=>window.dispatchEvent(new CustomEvent('madbi:reveal-cell',{detail:{id:r.from.id}}))}>셀 {String(origin?.number ?? r.from.number).padStart(2,'0')} · {r.from.title}</button>}의 결과 {r.from.rows.toLocaleString('ko-KR')}행{origin?.changed ? ' · 그 셀은 이 실행 뒤에 다시 계산됨(아래 결과는 이전 값 기준)' : ''}</> : '실행에 사용한 자료 · 원본 전체'}</small></p>
-    {Object.keys(r.inputs).length > 0 && <details className="custom-notes custom-input-list"><summary>입력 {Object.keys(r.inputs).length}개 보기</summary>
-      <p><small>{Object.entries(r.inputs).map(([k,v])=>`${k}=${Array.isArray(v) ? (v.length ? v.join(',') : '전부') : v}`).join(' · ')}</small></p></details>}
-    {r.stats.length > 0 && <div className="stats">{r.stats.map((s,i)=><Stat key={i} strong={i === 0} label={s.label} value={s.value} note={s.note}/>)}</div>}
-    {r.charts.map((c,i)=><SpecialistFigure key={i} run={run} index={i} figure={c} analysisId={analysisId} onUpdate={onUpdate}/>)}
-    {r.experience > 0 && <p className="custom-inputs"><small>이 실행을 경험에 더했습니다 · 이 Mac에서 쌓인 경험 {r.experience}건(다음 실행부터 참고)</small></p>}
-    {run.specialistAnswer && <div className="run-answer"><Answer text={run.specialistAnswer}/></div>}
-    {r.tables.slice(1).map((t,i)=><div key={i}><h4>{t.title}</h4><Table result={{columns:t.columns, rows:t.rows}}/></div>)}
-    {(r.assumptions.length > 0 || r.notes.length > 0) && <details className="custom-notes"><summary>가정과 주의할 점 · {r.assumptions.length + r.notes.length}개</summary>
+      <b>{r.validation.label.startsWith('검증 ') ? r.validation.label : r.validation.passed === true ? '검증 통과' : r.validation.passed === false ? '검증 미달' : '검증'}</b> {r.validation.label.startsWith('검증 ') ? '' : r.validation.label + ': '}{r.validation.value}{r.validation.baseline && <small className="custom-validation-detail">{r.validation.baseline}</small>}</p>
+    : <p className="custom-validation" data-ok="unknown"><b>검증 없음</b> 이 전문 에이전트는 검증 결과를 내지 않았습니다.</p>;
+  const source = <p className="custom-inputs"><small>{r.from ? <>실행에 사용한 자료 · {origin === 'gone' ? <span>셀 {String(r.from.number).padStart(2,'0')} · {r.from.title}(지금은 지워진 셀)</span> : <button type="button" className="link" onClick={()=>window.dispatchEvent(new CustomEvent('madbi:reveal-cell',{detail:{id:r.from.id}}))}>셀 {String(origin?.number ?? r.from.number).padStart(2,'0')} · {r.from.title}</button>}의 결과 {r.from.rows.toLocaleString('ko-KR')}행{origin?.changed ? ' · 그 셀은 이 실행 뒤에 다시 계산됨(아래 결과는 이전 값 기준)' : ''}</> : '실행에 사용한 자료 · 원본 전체'}</small></p>;
+  const inputs = Object.keys(r.inputs).length > 0 && <details className="custom-notes custom-input-list"><summary>입력 {Object.keys(r.inputs).length}개 보기</summary>
+      <p><small>{Object.entries(r.inputs).map(([k,v])=>`${k}=${Array.isArray(v) ? (v.length ? v.join(',') : '전부') : v}`).join(' · ')}</small></p></details>;
+  const figures = (from, to) => r.charts.slice(from, to).map((c,i)=><SpecialistFigure key={from + i} run={run} index={from + i} figure={c} analysisId={analysisId} onUpdate={onUpdate}/>);
+  const cards = list => list.length > 0 && <div className="stats">{list.map((s,i)=><Stat key={i} strong={i === 0} label={s.label} value={s.value} note={s.note}/>)}</div>;
+  const answer = run.specialistAnswer && <div className="run-answer"><Answer text={run.specialistAnswer}/></div>;
+  const tables = r.tables.slice(1).map((t,i)=><div key={i}><h4>{t.title}</h4><Table result={{columns:t.columns, rows:t.rows}}/></div>);
+  const notes = <>{(r.assumptions.length > 0 || r.notes.length > 0) && <details className="custom-notes"><summary>가정과 주의할 점 · {r.assumptions.length + r.notes.length}개</summary>
       {r.assumptions.length > 0 && <><h4>가정</h4><ul>{r.assumptions.map((a,i)=><li key={i}>{a}</li>)}</ul></>}
       {r.notes.length > 0 && <><h4>주의</h4><ul>{r.notes.map((a,i)=><li key={i}>{a}</li>)}</ul></>}</details>}
     <details className="custom-notes" onToggle={e=>{ if (e.currentTarget.open && code === null) json('/api/specialists?code=' + r.id).then(x=>setCode(x.code)).catch(()=>setCode('코드를 읽지 못했습니다.')); }}>
-      <summary>계산 코드 보기</summary><pre className="specialist-code">{code ?? '불러오는 중…'}</pre></details>
-  </section>;
+      <summary>계산 코드 보기</summary><pre className="specialist-code">{code ?? '불러오는 중…'}</pre></details></>;
+  const head = <header><Icon name="layers"/> 전문 에이전트 · {r.name} <small>{r.model ? '모델' : '계산'} · v{r.version} · {r.origin === 'local' ? '이 Mac에 추가함' : '직접 설계한 모델'} · {(r.ms/1000).toFixed(1)}초</small></header>;
+  // The answer first: the number, the picture, one sentence on trust. How it was made waits behind ‘자세히 보기’.
+  if (simple) { const [ok, words] = TRUST(r.validation);
+    return <section className="custom-specialist is-simple" aria-label={'전문 에이전트 ' + r.name}>
+      <div className={'simple-lead' + (simple.lead > 1 ? ' is-many' : '')}>{r.stats.slice(0, simple.lead).map((s,i)=><div key={i}>{simple.lead > 1 && <small>{s.label}</small>}<b>{s.value}</b><p>{s.note}</p></div>)}</div>
+      {origin?.changed && <p className="stale-note" role="status">예측에 쓴 셀이 그 뒤에 다시 계산됐어요. 아래는 이전 값으로 한 예측입니다.</p>}
+      {figures(0, 1)}
+      <div className="simple-trust" data-ok={ok}><i aria-hidden="true"/><div><b>{words}</b><p>{simple.trust}</p></div></div>
+      <details className="simple-more"><summary>자세히 보기 <small>해석 · 예상 방법 · 시험 결과 · 표</small></summary>
+        {answer}{cards(r.stats.slice(simple.lead))}{check}{figures(1)}{children}{tables}{source}{inputs}{notes}</details>
+    </section>; }
+  return <><section className="specialist-card custom-specialist" aria-label={'전문 에이전트 ' + r.name}>
+    {head}{check}{source}{inputs}{cards(r.stats)}{figures(0)}
+    {r.experience > 0 && <p className="custom-inputs"><small>이 실행을 경험에 더했습니다 · 이 Mac에서 쌓인 경험 {r.experience}건(다음 실행부터 참고)</small></p>}
+    {answer}{tables}{notes}
+  </section>{children}</>;
 }
 
 function Specialist(props) {
@@ -1283,10 +1316,20 @@ function useCustomModels() {
   useEffect(()=>{ customModelsLoaded ??= json('/api/specialists').then(r=>r.custom ?? []).catch(()=>[]); customModelsLoaded.then(setList); },[]);
   return list;
 }
+// The cell's less used actions behind one button. A pick closes it, except where the item answers in place (data-stay).
+function CellMenu({children}) {
+  const [open,setOpen] = useState(false), box = useRef(null);
+  useEffect(()=>{ if (!open) return;
+    const away = e => { if (!box.current?.contains(e.target)) setOpen(false); }, key = e => { if (e.key === 'Escape') { setOpen(false); box.current?.querySelector('button')?.focus(); } };
+    document.addEventListener('pointerdown', away); document.addEventListener('keydown', key);
+    return ()=>{ document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', key); }; },[open]);
+  return <span className="cell-menu" ref={box}><button type="button" className="small" aria-expanded={open} onClick={()=>setOpen(o=>!o)}>더 보기 <Icon name="chevron-down" size={13}/></button>
+    {open && <div className="cell-menu-list" onClick={e=>{ if (e.target.closest('button') && !e.target.closest('[data-stay]')) setOpen(false); }}>{children}</div>}</span>;
+}
+
 function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove, onDelete, first, last, setting, onBoard, onToggleBoard, onSuggest, onMetric, origin, selected = false, onSelect = null}) {
   const customModels = useCustomModels();
   const recolor = useRecolor(analysisId, run, onUpdate);
-  const [pickError,setPickError] = useState('');
   // Folding hides the body (chart, table, answer, code) and keeps the title row.
   const [folded,setFolded] = useState(false);
   useEffect(()=>{ const all = e => setFolded(Boolean(e.detail?.folded)); window.addEventListener('madbi:fold-all', all); return ()=>window.removeEventListener('madbi:fold-all', all); },[]);
@@ -1294,47 +1337,39 @@ function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove
   // A click on the card (not on its buttons, fields or links) picks it for editing in the workbench below.
   const pick = e => { if (!onSelect || e.target.closest('button, input, select, textarea, a, summary, label, [contenteditable="true"], .chart-tip')) return; onSelect(run.id); };
   return <article className={'run-card' + (folded ? ' is-folded' : '') + (run.custom || run.specialistResult ? ' is-specialist' : '') + (selected ? ' is-selected' : '')} id={'ai-run-'+run.id} onClick={pick}>
-    <p className="run-caption">셀 {String(number).padStart(2,'0')} · {run.question}</p>
-    <EditableTitle value={run.title} label="셀 제목" onSave={title=>window.dispatchEvent(new CustomEvent('madbi:rename-cell',{detail:{id:run.id, title}}))}/>
-    <p className="run-meta">{run.custom ? <><Icon name="layers" size={14}/> 전문 에이전트</> : run.manual ? <><Icon name="pencil" size={14}/> 직접 작성</> : <><AgentMark id={run.agent} size={14}/> {AGENT_NAMES[run.agent]}{run.model ? ' · ' + run.model : ''}</>} · 원본 {run.rows.toLocaleString('ko-KR')}행
-      {run.result ? ` · 결과 ${run.result.truncated && run.result.total ? run.result.total.toLocaleString('ko-KR') : run.result.rows.length}${run.result.truncated && !run.result.total ? '+' : ''}행` : ''}{run.editedAt ? ' · 코드 수정됨' : ''}
-      {run.manual ? '' : run.freshSession ? ' · 새 세션' : ' · 이어진 세션'}{run.usesParams ? ' · 파라미터 사용' : ''}{run.usesCells ? ' · 앞 셀 참조' : ''}
-      {run.recomputedAt ? ' · 다시 계산됨' : ''} <ContextMeter usage={run.context} label="이 분석 세션 컨텍스트"/>
+    <p className="run-caption">셀 {String(number).padStart(2,'0')} · {run.specialistResult?.simple ? (run.specialistResult.from ? `셀 ${String(origin?.number ?? run.specialistResult.from.number).padStart(2,'0')}의 결과로 예측` : '원본 전체로 예측') : run.question}</p>
+    <div className="run-head"><EditableTitle value={run.title} label="셀 제목" onSave={title=>window.dispatchEvent(new CustomEvent('madbi:rename-cell',{detail:{id:run.id, title}}))}/>
       <span className="run-actions">
-        {run.result && <button type="button" className="small" title="이 셀의 결과를 오른쪽 대화에 첨부하고 대화 칸을 엽니다"
-          onClick={()=>{ window.dispatchEvent(new CustomEvent('madbi:current-result',{detail:{question:run.question, label:`셀 ${String(number).padStart(2,'0')} · ${run.title}`,
+        <button type="button" className={'small board-toggle' + (onBoard ? ' is-on' : '')} aria-pressed={onBoard} title={onBoard ? '누르면 대시보드에서 뺍니다' : '대시보드 탭에 이 셀을 보여 줍니다'} onClick={onToggleBoard}>{onBoard ? '✓ 대시보드' : '대시보드에 넣기'}</button>
+        <CellMenu>
+          {run.result && <button type="button" onClick={()=>{ window.dispatchEvent(new CustomEvent('madbi:current-result',{detail:{question:run.question, label:`셀 ${String(number).padStart(2,'0')} · ${run.title}`,
             columns:run.result.columns, rows:run.result.rows, executionId:run.id, sourceId:run.sourceId, truncated:run.result.truncated}}));
-            window.dispatchEvent(new CustomEvent('madbi:open-chat')); }}>대화에 첨부</button>}
-        {run.result && <button type="button" className="small" onClick={()=>onMetric(run.id)}>이 셀로 지표 만들기</button>}
-        {run.result && <EvalButton analysisId={analysisId} run={run}/>}
-        <SaveToWiki run={run} analysisId={analysisId} onOpenWiki={onOpenWiki}/>
-        <select className="small specialist-pick" value="" aria-label="이 셀에 전문 에이전트 붙이기" title="이 셀에 2층 전문 에이전트를 붙입니다(실행은 카드에서 승인)"
-          onChange={async e=>{ const name = e.target.value; if (!name) return;
-            setPickError('');
-            // A model designed for this app runs on this cell's result and adds its own cell below.
-            // The chat settles its settings by conversation (question → "이렇게 할게요" → 실행); the form stays behind ‘직접 설정’.
-            if (name.startsWith('custom:')) { window.dispatchEvent(new CustomEvent('madbi:open-chat'));
-              return window.dispatchEvent(new CustomEvent('madbi:specialist-chat',{detail:{id:name.slice(7), cell:run.id, number, name:customModels.find(m=>m.id === name.slice(7))?.name ?? ''}})); }
-            try { onUpdate(await json(`/api/analyses/${analysisId}/ai-runs/${run.id}/specialist-plan`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})})); }
-            catch (failure) { setPickError(failure.message); } }}>
-          <option value="">전문 에이전트 붙이기</option><option value="timestral">시계열 예측 · Timestral</option>
-          <option value="anomaly">이상치 탐지</option><option value="stattest">통계 검정</option><option value="correlation">상관 분석</option><option value="contribution">기여도 분해</option>{Object.entries(patternNames).map(([id,label])=><option key={id} value={id}>{label}</option>)}
-          {run.result && customModels.length > 0 && <optgroup label="이 셀의 결과로 실행">{customModels.map(m=><option key={m.id} value={'custom:' + m.id}>{m.name}</option>)}</optgroup>}</select>
-        <label className="board-toggle" title="대시보드 보기에 이 셀을 넣습니다"><input type="checkbox" checked={onBoard} onChange={onToggleBoard}/> 대시보드</label>
+            window.dispatchEvent(new CustomEvent('madbi:open-chat')); }}>이 결과로 대화하기</button>}
+          {run.result && customModels.filter(m=>m.shown).map(m=><button type="button" key={m.id} title="이 셀의 결과로 예측을 대화로 시작합니다" onClick={()=>{ window.dispatchEvent(new CustomEvent('madbi:open-chat'));
+            window.dispatchEvent(new CustomEvent('madbi:specialist-chat',{detail:{id:m.id, cell:run.id, number, name:m.name}})); }}>{m.name.split(' · ')[0]}으로 예측하기</button>)}
+          {run.result && <button type="button" onClick={()=>onMetric(run.id)}>이 셀로 지표 만들기</button>}
+          {run.result && <span data-stay><EvalButton analysisId={analysisId} run={run}/></span>}
+          <span data-stay><SaveToWiki run={run} analysisId={analysisId} onOpenWiki={onOpenWiki}/></span>
+          <hr/>
+          <button type="button" disabled={first} onClick={()=>onMove(-1)}>위로 옮기기</button>
+          <button type="button" disabled={last} onClick={()=>onMove(1)}>아래로 옮기기</button>
+          <button type="button" className="is-danger" onClick={onDelete}>셀 지우기</button>
+          <small className="cell-menu-info">{run.model ? run.model + ' · ' : ''}원본 {run.rows.toLocaleString('ko-KR')}행 {run.manual ? '' : run.freshSession ? '· 새 세션' : '· 이어진 세션'} <ContextMeter usage={run.context} label="이 분석 세션 컨텍스트"/></small>
+        </CellMenu>
         <button type="button" className="small icon" title={folded ? '펼치기' : '접기'} aria-label={folded ? '셀 펼치기' : '셀 접기'} aria-expanded={!folded}
-          onClick={()=>setFolded(f=>!f)}><Icon name={folded ? 'chevron-right' : 'chevron-down'}/></button>
-        <button type="button" className="small icon" title="위로" aria-label="셀 위로" disabled={first} onClick={()=>onMove(-1)}><Icon name="arrow-up"/></button>
-        <button type="button" className="small icon" title="아래로" aria-label="셀 아래로" disabled={last} onClick={()=>onMove(1)}><Icon name="arrow-down"/></button>
-        <button type="button" className="small icon" title="셀 삭제" aria-label="셀 삭제" onClick={onDelete}><Icon name="x"/></button></span></p>
-    {pickError && <p role="alert">{pickError}</p>}
+          onClick={()=>setFolded(f=>!f)}><Icon name={folded ? 'chevron-right' : 'chevron-down'}/></button></span></div>
+    <p className="run-meta">{run.custom ? <><Icon name="layers" size={14}/> {run.specialistResult?.name?.split(' · ')[0] ?? '전문 에이전트'}</> : run.manual ? <><Icon name="pencil" size={14}/> 직접 작성</> : <><AgentMark id={run.agent} size={14}/> {AGENT_NAMES[run.agent]}</>}
+      {run.result ? ` · 결과 ${run.result.truncated && run.result.total ? run.result.total.toLocaleString('ko-KR') : run.result.rows.length}${run.result.truncated && !run.result.total ? '+' : ''}행` : ''}{run.editedAt ? ' · 코드 수정됨' : ''}
+      {run.usesParams ? ' · 파라미터 사용' : ''}{run.usesCells ? ' · 앞 셀 참조' : ''}{run.recomputedAt ? ' · 다시 계산됨' : ''}</p>
     {run.wikiUsed?.length > 0 && <p className="wiki-used"><small>참고한 위키 · {run.wikiUsed.map((w,i)=>w.slug
       ? <button type="button" className="link" key={w.slug} onClick={()=>onOpenWiki?.(w.slug)}>{w.title}</button>
       : <span key={'ref' + i} title={`참고 볼트 ‘${w.vault ?? ''}’의 노트(읽기 전용)`}>{w.title} <i>({w.vault})</i>{' '}</span>)}</small></p>}
     {failed && <p role="alert">{failed.index + 1}단계 실행 실패: {failed.error}</p>}
-    {run.specialistResult?.kind === 'custom' && <CustomSpecialist run={run} origin={origin} analysisId={analysisId} onUpdate={onUpdate}/>}
-    {run.result && <ResultChart result={run.result} chart={run.chart} formats={formatsOf(run.tableView)} onColor={recolor}/>}
-    {run.result?.columns?.length > 0 && <ChartEditor run={run} analysisId={analysisId} onUpdate={onUpdate}/>}
-    {run.result && <CellTable run={run} analysisId={analysisId} onUpdate={onUpdate}/>}
+    {(body => run.specialistResult?.kind === 'custom' ? <CustomSpecialist run={run} origin={origin} analysisId={analysisId} onUpdate={onUpdate}>{body}</CustomSpecialist> : body)(<>
+    {run.result && <div data-chart-box><ResultChart result={run.result} chart={run.chart} formats={formatsOf(run.tableView)} onColor={recolor}/>
+      <div className="chart-tools">{run.result.columns.length > 0 && <ChartEditor run={run} analysisId={analysisId} onUpdate={onUpdate}/>}
+        {run.chart && run.chart.type !== 'none' && <SaveChart title={run.title}/>}</div></div>}
+    {run.result && <CellTable run={run} analysisId={analysisId} onUpdate={onUpdate}/>}</>)}
     {run.roundCopy && !run.answer && <p className="run-note"><small>이전 회차 해석은 옮기지 않음 · 필요하면 ‘에이전트에게 수정 요청’</small></p>}
     {run.answer && <div className={'run-answer' + (run.answerStale ? ' is-stale' : '')}>
       {run.answerStale && <small>{run.answerStale === 'recompute' ? '파라미터를 바꿔 다시 계산했습니다. 아래 해석은 바꾸기 전 결과 기준입니다(‘수정 요청’으로 새로 쓰게 할 수 있습니다).'
@@ -1539,7 +1574,9 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
         card.scrollIntoView({block:'start', behavior:'smooth'}); card.classList.add('is-revealed'); setTimeout(()=>card.classList.remove('is-revealed'), 1800); }, 80); };
     // The chat's request ended: stop showing it as running without waiting for the next poll.
     const jobDone = () => json(`/api/analyses/${analysisId}/ai-runs/active`).then(state=>{ if (state?.job || !progress?.background) return;
-      active.current?.stop(); active.current = null; setProgress(null); json(`/api/analyses/${analysisId}/ai-runs`).then(setRuns).catch(()=>{}); }).catch(()=>{});
+      active.current?.stop(); active.current = null; setProgress(null); json(`/api/analyses/${analysisId}/ai-runs`).then(list=>{
+        const had = new Set(runsRef.current.map(r=>r.id)), made = list.filter(r=>!had.has(r.id)); setRuns(list);
+        if (made.length && view === 'notebook') reveal({detail:{id:made[0].id}}); }).catch(()=>{}); }).catch(()=>{});
     // A custom specialist chosen in the header made a cell.
     const made = e => { const run = e.detail?.run; if (!run?.id || run.analysisId !== analysisId) return;
       // Run on a cell's result: the new cell goes right below that cell.
@@ -1695,6 +1732,8 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
   useEffect(()=>{ if (!loaded || saved?.id === analysisId) return;
     const kept = savedSignature(analysisId); if (kept === null) rememberSaved(analysisId, sig);
     setSaved({id:analysisId, sig:kept ?? sig}); },[loaded, analysisId, sig, saved]);
+  // The source table belongs to the notebook: the other tabs show only their own content.
+  useEffect(()=>{ document.body.classList.toggle('not-notebook', view !== 'notebook'); return ()=>document.body.classList.remove('not-notebook'); },[view]);
   const dirty = loaded && saved?.id === analysisId && saved.sig !== sig;
   const saving = useRef(false);
   async function saveNow() {
@@ -1723,9 +1762,9 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
   const tabs = <div className="view-switch" role="tablist">
     {[['notebook','노트북'],['dashboard',`대시보드 (${board.size})`],['report','보고서'],...(family?.rounds.length>1 ? [['compare','지난 회차와 비교']] : []),['evals','평가']].map(([id,label])=>
       <button type="button" role="tab" key={id} aria-selected={view === id} onClick={()=>setView(id)}>{label}</button>)}
-    {view === 'notebook' && <button type="button" className="link small-link notebook-export" onClick={()=>{ const next = !allFolded; setAllFolded(next);
-      window.dispatchEvent(new CustomEvent('madbi:fold-all',{detail:{folded:next}})); }}>{allFolded ? '모두 펼치기' : '모두 접기'}</button>}
-    {view === 'notebook' && <HideSwitches/>}
+    {view === 'notebook' && <details className="export-menu view-menu"><summary>보기 <Icon name="chevron-down" size={14}/></summary><div className="export-menu-list"><button type="button" className="link small-link notebook-export" onClick={()=>{ const next = !allFolded; setAllFolded(next);
+      window.dispatchEvent(new CustomEvent('madbi:fold-all',{detail:{folded:next}})); }}>{allFolded ? '모든 셀 펼치기' : '모든 셀 접기'}</button>
+      <HideSwitches/></div></details>}
     <button type="button" className={'link small-link save-now' + (dirty ? ' is-dirty' : '')} onClick={saveNow}
       title={(dirty ? '저장하지 않은 변경이 있습니다 · ' : '') + '지금 상태를 버전으로 저장 (⌘S) · 셀과 결과는 저장하지 않아도 이 Mac에 보관됩니다 · ⌘Z: 방금 한 작업 되돌리기'}>{dirty ? '저장 ⌘S' : '저장됨'}</button>
     <Snapshots analysisId={analysisId}/>
@@ -1748,27 +1787,30 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
   const rounds = <><RoundRefresh analysisId={analysisId} view={view} onFamily={setFamily} onSettings={openRoundSettings}/>
     {roundSettings && <RoundSettings analysisId={analysisId} request={roundSettings} onSaved={()=>setCompareVersion(n=>n+1)}
       onClose={()=>{roundSettings.controller?.abort();setRoundSettings(null);}}/>}</>;
+  const roundsElsewhere = (family?.rounds.length ?? 0) > 1 ? rounds : <div hidden>{rounds}</div>;   // it also loads the round list
   if (view === 'compare') return <section className="ai-analysis" aria-label="지난 회차와 비교">{rounds}{tabs}
     <RoundComparison key={analysisId+':'+compareVersion} analysisId={analysisId} family={family} onSettings={openRoundSettings} open={compareOpen}/>
   </section>;
-  if (view === 'evals') return <section className="ai-analysis" aria-label="평가">{rounds}{tabs}
+  if (view === 'evals') return <section className="ai-analysis" aria-label="평가">{roundsElsewhere}{tabs}
     <EvalSuite analysisId={analysisId} agent={agent} prefs={prefs}/>
   </section>;
-  if (view === 'report') return <section className="ai-analysis" aria-label="보고서">{rounds}{tabs}
+  if (view === 'report') return <section className="ai-analysis" aria-label="보고서">{roundsElsewhere}{tabs}
     <Report analysisId={analysisId} agent={agent} setting={prefs[agent] ?? {}} sourceName={sourceName} onOpenWiki={onOpenWiki} prefs={prefs}/>
   </section>;
   if (view === 'dashboard') return <section className="ai-analysis" aria-label="대시보드">
-    {rounds}{tabs}
+    {roundsElsewhere}{tabs}
     <Dashboard runs={runs.filter(r=>board.has(r.id))} title={sourceName ? sourceName + ' 대시보드' : '대시보드'} analysisId={analysisId}
       family={family} onRecomputed={setRuns}/>
   </section>;
 
   return <section className="ai-analysis" aria-label="자연어 분석">
-    {rounds}
-    <Params analysisId={analysisId} onRecomputed={setRuns}/>
+    <SetupBox auto={(family?.rounds.length ?? 0) > 1 || tables.list.length > 0 || runs.some(r=>r.usesParams)}>
+      {rounds}
+      <Params analysisId={analysisId} onRecomputed={setRuns}/>
+      <Tables tables={tables}/>
+    </SetupBox>
     <SourceFilters compact analysisId={analysisId} onRecomputed={setRuns}/>
     <DataHealth analysisId={analysisId}/>
-    <Tables tables={tables}/>
     {toastText && <div className="work-toast" role="status">{toastText}</div>}
     {undo && <div className="undo-bar" role="status">‘{undo.run.title}’ 셀을 지웠습니다.
       <button type="button" className="small" onClick={restore}>되돌리기</button>
@@ -1784,7 +1826,7 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
       <p className="run-caption">셀 {String(runs.length+1).padStart(2,'0')} · {progress.explore ? '자동 탐색' : (progress.question ?? question)}</p>
       <h2>{progress.plan?.title ?? (progress.explore ? '자동 탐색 중…' : '분석 중…')}</h2>
       <p className="typing">{progress.status}</p>
-      <p><small>다른 화면에 다녀와도 계속 진행됩니다{progress.background ? ' · 자리를 비운 사이 진행된 요청을 이어서 보는 중' : ''}.</small></p>
+      <p><small>다른 화면에 다녀와도 계속 진행됩니다.</small></p>
       {progress.questions && <ol className="explore-list">{progress.questions.map(q=><li key={q}>{q}</li>)}</ol>}
       {progress.plan?.steps?.map((s,i)=><p key={i}><small>{i+1}. {s.language === 'sql' ? 'SQL' : 'Python'} · {s.purpose}</small></p>)}
       {progress.plan?.specialist && <p><small>전문 에이전트 {{...patternNames,timestral:'Timestral 예측', anomaly:'이상치 탐지', stattest:'통계 검정', correlation:'상관 분석', contribution:'기여도 분해'}[progress.plan.specialist.name] ?? ''} 사용 계획 포함 (실행은 승인 후)</small></p>}
@@ -1805,7 +1847,7 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
       <h4>{turns.at(-1).question}</h4><small>{AGENT_NAMES[turns.at(-1).agent]} 튜터</small>
       <Markdown text={turns.at(-1).answer}/>
     </section>}
-    <form className={'ai-composer' + (tutor ? '' : ' is-workbench')} onSubmit={submit} ref={end}
+    <form className={'ai-composer' + (tutor ? '' : ' is-workbench') + (tutor || manual || progress || runs.some(r=>r.id === selected && r.kind !== 'note') ? '' : ' is-resting')} onSubmit={submit} ref={end}
       // Opens when clicked or focused, not on hover: growing under a passing pointer put other buttons where the click was aimed.
       onMouseLeave={e=>{ if (!e.currentTarget.contains(document.activeElement)) setComposerOpen(false); }}
       onFocus={()=>setComposerOpen(true)} onBlur={e=>{ if (!e.currentTarget.matches(':hover')) setComposerOpen(false); }}>

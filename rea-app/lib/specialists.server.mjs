@@ -66,8 +66,11 @@ export async function customSpecialists() {
   }
   return [...found.values()].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 }
+// Shown by name in the menus: MadTime (MadDL, the self-trained deep-learning model) only. The other specialists stay as
+// parts the chat calls on its own when a request needs them (decided 2026-12-15: fewer names, deep learning in front).
+export const SHOWN = new Set(['sequence-forecast']);
 export async function listSpecialists() {
-  return { builtin: BUILTIN, custom: (await customSpecialists()).map(({ code, ...rest }) => ({ ...rest, lines: code.split('\n').length })) };
+  return { builtin: BUILTIN.map(s => ({ ...s, shown: false })), custom: (await customSpecialists()).map(({ code, ...rest }) => ({ ...rest, shown: SHOWN.has(rest.id), lines: code.split('\n').length })) };
 }
 export async function readSpecialist(id) { return (await customSpecialists()).find(s => s.id === id) ?? null; }
 
@@ -127,13 +130,16 @@ export function validOutput(out) {
   const tables = list(out.tables, 4).map(table).filter(Boolean);
   const charts = list(out.charts, 4).map(c => { const t = table(c); const k = c?.chart;
     // Only chart kinds the app draws, over columns the table really has.
-    return t && k && CHARTS.has(k.type) && t.columns.includes(k.x) && Array.isArray(k.y) && k.y.length && k.y.every(y => t.columns.includes(String(y))) && (k.series === undefined || t.columns.includes(k.series)) ? { ...t, chart: { type: k.type, x: k.x, y: k.y.map(String).slice(0, 6), ...(typeof k.series === 'string' ? { series: k.series } : {}),
+    return t && k && CHARTS.has(k.type) && t.columns.includes(k.x) && Array.isArray(k.y) && k.y.length && k.y.every(y => t.columns.includes(String(y))) && (k.series === undefined || t.columns.includes(k.series)) ? { ...t, chart: { type: k.type, x: k.x, y: k.y.map(String).slice(0, 12), ...(typeof k.series === 'string' ? { series: k.series } : {}),
       ...(k.colors && typeof k.colors === 'object' ? { colors: Object.fromEntries(Object.entries(k.colors).filter(([n, c]) => t.columns.includes(n) && /^#[0-9a-f]{6}$/i.test(String(c))).slice(0, 12)) } : {}),
       ...(Array.isArray(k.dashed) ? { dashed: k.dashed.map(String).filter(n => t.columns.includes(n)).slice(0, 6) } : {}),
+      ...(k.follows && typeof k.follows === 'object' ? { follows: Object.fromEntries(Object.entries(k.follows).filter(([a, b]) => k.y.map(String).includes(a) && k.y.map(String).includes(String(b))).map(([a, b]) => [a, String(b)]).slice(0, 6)) } : {}),
       ...(Array.isArray(k.errors) ? { errors: k.errors.filter(e => e && t.columns.includes(String(e.low)) && t.columns.includes(String(e.high)) && k.y.map(String).includes(String(e.of))).slice(0, 6).map(e => ({ low: String(e.low), high: String(e.high), of: String(e.of) })) } : {}),
       ...(Array.isArray(k.bands) ? { bands: k.bands.filter(b => b && t.columns.includes(String(b.low)) && t.columns.includes(String(b.high)) && k.y.map(String).includes(String(b.of))).slice(0, 6).map(b => ({ low: String(b.low), high: String(b.high), of: String(b.of), label: line(b.label, 60) })) } : {}) } } : null; }).filter(Boolean);
   const v = out.validation;
   const validation = v && v.label != null ? { label: line(v.label, 120), value: line(v.value, 120), baseline: line(v.baseline, 300), passed: v.passed === true ? true : v.passed === false ? false : null } : null;
   if (!stats.length && !tables.length && !charts.length) return null;
-  return { stats, tables, charts, validation, assumptions: list(out.assumptions, 8).map(a => line(a)), notes: list(out.notes, 8).map(a => line(a)) };
+  // simple: what the first screen shows — the first `lead` number cards, the first chart and one sentence on trust; the rest waits behind ‘자세히 보기’.
+  const s = out.simple, simple = s && typeof s === 'object' && stats.length && s.trust ? { title: line(s.title, 80), lead: Math.min(Math.max(1, Math.round(Number(s.lead)) || 1), 6, stats.length), trust: line(s.trust, 200) } : null;
+  return { ...(simple ? { simple } : {}), stats, tables, charts, validation, assumptions: list(out.assumptions, 8).map(a => line(a)), notes: list(out.notes, 8).map(a => line(a)) };
 }

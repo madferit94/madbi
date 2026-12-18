@@ -134,30 +134,48 @@ export async function sequenceForecast(table, inputs) {
   if (o < 0 || v < 0 || o === v) throw Object.assign(Error('순서 열과 값 열을 확인해 주세요.'), { user: true });
   const horizon = Math.round(Number(inputs.ahead));
   if (!(horizon >= 1 && horizon <= 60)) throw Object.assign(Error('몇 회 앞까지는 1~60 사이로 정해 주세요.'), { user: true });
+  // Numbers known ahead (the next opponent's strength, a planned promotion …): up to three columns. Rows that come
+  // after a subject's last value, with the value left empty and these columns filled, are the coming steps.
+  const known = (Array.isArray(inputs.known) ? inputs.known : []).filter(c => at(c) >= 0 && ![o, v, g, o2].includes(at(c))).slice(0, 3);
+  const blank = x => x === null || x === undefined || String(x).trim() === '';
   const subjects = new Map(); let skipped = 0;
   for (const row of table.rows) {
     const raw = row[v], value = raw === null || raw === '' ? NaN : Number(raw);
-    if (!Number.isFinite(value) || row[o] === null || row[o] === '') { skipped++; continue; }
+    const coming = !Number.isFinite(value) && blank(raw) && known.length > 0 && known.some(c => !blank(row[at(c)]));
+    if ((!Number.isFinite(value) && !coming) || row[o] === null || row[o] === '') { skipped++; continue; }
     const subject = g >= 0 ? String(row[g] ?? '(빈 값)') : inputs.value;
     const label = o2 >= 0 ? `${row[o]} · ${row[o2]}` : String(row[o]);
     const steps = subjects.get(subject) ?? subjects.set(subject, new Map()).get(subject);
-    const step = steps.get(label) ?? steps.set(label, { key: [...orderKey(row[o]), ...(o2 >= 0 ? orderKey(row[o2]) : [0, 0, ''])], value: 0 }).get(label);
-    step.value += value;
+    const step = steps.get(label) ?? steps.set(label, { key: [...orderKey(row[o]), ...(o2 >= 0 ? orderKey(row[o2]) : [0, 0, ''])], value: 0, has: false, known: known.map(() => []) }).get(label);
+    if (!coming) { step.value += value; step.has = true; }
+    known.forEach((c, i) => { if (!blank(row[at(c)])) step.known[i].push(row[at(c)]); });
   }
+  // Several rows on one step: a number is averaged, a word is taken from the first row.
+  const one = list => !list.length ? null : list.every(x => Number.isFinite(Number(x))) ? list.reduce((a, x) => a + Number(x), 0) / list.length : String(list[0]);
   if (subjects.size > 6) throw Object.assign(Error(`대상이 ${subjects.size}개입니다. 비교할 대상만 남긴 셀을 먼저 만들고(6개까지), 그 셀의 결과로 실행해 주세요.`), { user: true });
   if (!subjects.size) throw Object.assign(Error('순서와 숫자로 읽을 수 있는 행이 없습니다.'), { user: true });
   const cmp = (a, b) => byOrder(a.key.slice(0, 3), b.key.slice(0, 3)) || byOrder(a.key.slice(3), b.key.slice(3));
-  const series = {}, labels = {};
+  const series = {}, labels = {}, past = {}, next = {};
   for (const [subject, steps] of subjects) {
-    const ordered = [...steps.entries()].sort((a, b) => cmp(a[1], b[1])).slice(-1024);
+    const all = [...steps.entries()].sort((a, b) => cmp(a[1], b[1]));
+    const last = all.findLastIndex(([, s]) => s.has);
+    const ordered = all.slice(0, last + 1).filter(([, s]) => s.has).slice(-1024), after = all.slice(last + 1, last + 61);
+    skipped += last + 1 - all.slice(0, last + 1).filter(([, s]) => s.has).length;      // empty values in the middle are left out
+    if (known.length) {
+      past[subject] = Object.fromEntries(known.map((c, i) => [c, ordered.map(([, s]) => one(s.known[i]))]));
+      next[subject] = Object.fromEntries(known.map((c, i) => [c, after.map(([, s]) => one(s.known[i]))]));
+    }
     if (ordered.length < 16) throw Object.assign(Error(`‘${subject}’의 회차가 ${ordered.length}개입니다. 대상마다 16회 이상이 필요합니다.`), { user: true });
     series[subject] = ordered.map(([, s]) => s.value); labels[subject] = ordered.map(([label]) => label);
   }
-  const output = await runSequences({ series, labels, horizon, skipped });
+  const output = await runSequences({ series, labels, horizon, skipped, value: inputs.value, ...(known.length ? { known: past, known_future: next } : {}) });
   // The user's colours: each subject's actual and expected lines share its colour (the expected one is dashed).
   const colors = colorsOf(inputs.colors);
-  const subjectOf = col => Object.keys(series).find(n => col === n || col.startsWith(n + ' '));
-  const picked = Object.fromEntries((output.charts?.[0]?.chart?.y ?? []).filter(c => colors[subjectOf(c)]).map(c => [c, colors[subjectOf(c)]]));
-  if (Object.keys(picked).length && output.charts?.[0]?.chart) output.charts[0].chart.colors = picked;
+  const only = Object.keys(series).length === 1 ? Object.keys(series)[0] : null;
+  const subjectOf = col => only ?? Object.keys(series).find(n => col === n || col.startsWith(n + ' '));
+  for (const figure of output.charts ?? []) {
+    const picked = Object.fromEntries((figure.chart?.y ?? []).filter(c => colors[subjectOf(c)]).map(c => [c, colors[subjectOf(c)]]));
+    if (Object.keys(picked).length) figure.chart.colors = picked;
+  }
   return output;
 }

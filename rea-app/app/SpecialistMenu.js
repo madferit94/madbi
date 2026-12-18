@@ -108,25 +108,24 @@ export default function SpecialistMenu({engines}) {
     const analysisId = currentAnalysis();
     if (!analysisId || !document.querySelector('.ai-analysis')) return setNote('분석을 연 뒤에 고를 수 있습니다.');
     setOpen(false); setNote('');
-    setChosen({spec, analysisId});   // built-in and custom alike: check the inputs, then run
+    // MadTime starts in the chat (settings by conversation, then 실행); the form opens only from ‘직접 설정’ there.
+    if (!spec.builtin) { window.dispatchEvent(new CustomEvent('madbi:open-chat'));
+      return window.dispatchEvent(new CustomEvent('madbi:specialist-chat',{detail:{id:spec.id, cell:null, name:spec.name}})); }
+    setChosen({spec, analysisId});
   }
   // The number on the button counts what is listed at first sight: the designed models and the pretrained one.
-  const count = (list?.custom.length ?? 0) + (list?.builtin.some(s=>s.id === 'timestral') ? 1 : 0);
+  // Only MadTime is offered by name; everything else is reached by asking in the chat.
+  const shown = (list?.custom ?? []).filter(s=>s.shown);
+  const count = shown.length;
   return <span className="specialist-menu" ref={wrap}>
     <button type="button" className="specialist-menu-button" aria-expanded={open} aria-haspopup="listbox" onClick={()=>setOpen(!open)}
-      title="2층 전문 에이전트 고르기">전문 에이전트{count ? ` ${count}` : ''} <Icon name="chevron-down" size={12}/></button>
+      title="직접 학습한 딥러닝 모델 MadTime으로 예측">MadTime <Icon name="chevron-down" size={12}/></button>
     {open && <div className="specialist-menu-list" role="listbox" aria-label="전문 에이전트">
-      {list?.custom.length > 0 && <><small>직접 설계한 모델</small>
-        {list.custom.map(s=><button type="button" role="option" aria-selected="false" key={s.id} onClick={()=>pick(s)}><b>{s.name}</b><span>{s.role || s.summary}</span></button>)}</>}
-      <small>사전학습 모델</small>
-      {(list?.builtin ?? []).filter(s=>s.id === 'timestral').map(s=><button type="button" role="option" aria-selected="false" key={s.id} onClick={()=>pick(s)}>
-        <b>{s.name}<em>{engines?.timestral ? ' · 로컬 준비됨' : ' · 없음'}</em></b><span>{s.summary}</span></button>)}
-      {/* The six textbook calculations stay available but folded: they are not what the user came to choose between. */}
-      <details className="specialist-menu-basic"><summary>기본 통계 {(list?.builtin ?? []).filter(s=>s.id !== 'timestral').length}가지</summary>
-        {(list?.builtin ?? []).filter(s=>s.id !== 'timestral').map(s=><button type="button" role="option" aria-selected="false" key={s.id} onClick={()=>pick(s)}>
-          <b>{s.name}</b><span>{s.summary}</span></button>)}</details>
+      {shown.length > 0 && <><small>직접 학습한 딥러닝 모델</small>
+        {shown.map(s=><button type="button" role="option" aria-selected="false" key={s.id} onClick={()=>pick(s)}><b>{s.name}</b><span>{s.role || s.summary}</span></button>)}</>}
+      <p className="specialist-menu-hint"><small>다른 분석(비교, 묶기, 이상 찾기, 통계)은 오른쪽 대화창에 말로 물어보면 알아서 처리합니다.</small></p>
       {note && <p role="status">{note}</p>}
-      <p><small>고르면 입력을 확인하는 창이 뜨고, 승인하면 이 Mac에서 실행해 결과를 새 셀로 저장합니다.</small></p>
+      <p><small>고르면 오른쪽 대화창에서 무엇을 예측할지 정하고, “실행”을 누르면 이 Mac에서 계산해 결과를 새 셀로 저장합니다.</small></p>
     </div>}
     {chosen && <RunForm key={chosen.spec.id + (chosen.cell ?? '') + (chosen.stamp ?? '')} preset={chosen.preset ?? null} proposal={chosen.proposal ?? null} spec={chosen.spec} analysisId={chosen.analysisId} cell={chosen.cell ?? null} cells={cells} names={Object.fromEntries((list?.custom ?? []).map(s=>[s.id, s.name]))} onClose={()=>setChosen(null)}/>}
   </span>;

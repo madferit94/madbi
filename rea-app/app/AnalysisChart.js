@@ -51,6 +51,9 @@ function LegendPick({name, open, own, onOpen, onClose, onColor, children}) {
   </span>;
 }
 
+// A result column's name as people read it: 평균_구속_kmh → 평균 구속 (km/h).
+const UNIT = {kmh:'km/h', pct:'%', mps:'m/s'};
+const plainName = name => String(name ?? '').replace(/_(kmh|pct|mps)$/i, (_, u) => ` (${UNIT[u.toLowerCase()]})`).replace(/_/g, ' ').trim();
 function CartesianChart({result: input, chart: spec, onColor = null}) {
   const [hover,setHover] = useState(null);   // index of the row under the pointer
   const [pick,setPick] = useState(null);     // legend name whose colour list is open
@@ -82,25 +85,30 @@ function CartesianChart({result: input, chart: spec, onColor = null}) {
   // Range bands on a line chart: {low, high, of} — the area between two result columns, in the colour of the series `of`.
   const bands = (chart.type === 'line' ? chart.bands ?? [] : []).map(b => ({ lo: result.columns.indexOf(b.low), hi: result.columns.indexOf(b.high), s: yNames.indexOf(b.of), label: b.label }))
     .filter(b => b.lo >= 0 && b.hi >= 0 && b.s >= 0);
-  const bandValues = bands.flatMap(b => rows.flatMap(r => [Number(r[b.lo]), Number(r[b.hi])]).filter(Number.isFinite));
+  const bandValues = bands.flatMap(b => rows.flatMap(r => [N(r[b.lo]), N(r[b.hi])]).filter(Number.isFinite));
   // Range whiskers on a bar chart: {of, low, high} — a line from low to high over each bar of the series `of`.
   const errors = (chart.type === 'bar' ? chart.errors ?? [] : []).map(e => ({ lo: result.columns.indexOf(e.low), hi: result.columns.indexOf(e.high), s: yNames.indexOf(e.of) }))
     .filter(e => e.lo >= 0 && e.hi >= 0 && e.s >= 0);
-  bandValues.push(...errors.flatMap(e => rows.flatMap(r => [Number(r[e.lo]), Number(r[e.hi])]).filter(Number.isFinite)));
+  bandValues.push(...errors.flatMap(e => rows.flatMap(r => [N(r[e.lo]), N(r[e.hi])]).filter(Number.isFinite)));
   // Stacked bars: the axis covers each category's positive and negative sums.
   const values = stacked ? rows.flatMap(r => { const v = ys.map(i => Number(r[i])).filter(Number.isFinite);
       return [v.filter(n => n > 0).reduce((a, b) => a + b, 0), v.filter(n => n < 0).reduce((a, b) => a + b, 0)]; })
-    : [...rows.flatMap(r => ys.map(i => Number(r[i])).filter(Number.isFinite)), ...refs.map(l => l.value), ...bandValues];
+    : [...rows.flatMap(r => ys.map(i => N(r[i])).filter(Number.isFinite)), ...refs.map(l => l.value), ...bandValues];
   const scatter = chart.type === 'scatter';
   const xsNum = scatter ? rows.map(r => blank(r[xi]) ? NaN : Number(r[xi])) : null;   // an empty x is not 0
-  // Bars normally stand on zero. When every bar is positive and they differ by little, the difference cannot be seen
-  // from zero, so the axis starts just below the smallest bar and the chart says so (a break mark and a caption).
-  // chart.zero: true keeps zero, false asks for the close-up, unset decides by how close the values are.
+  // Bars stand on zero: a bar's length is its value, and a cut axis makes small differences look huge (2026-12-17).
+  // The close-up (axis starts just below the smallest bar, with a break mark and a caption) only when asked: chart.zero false.
   const lo = Math.min(...values), hi = Math.max(...values);
-  const canZoom = chart.type === 'bar' && !stacked && values.length > 1 && lo > 0 && hi > lo;
-  const closeTicks = canZoom ? niceTicks(lo - (hi - lo) * .6, hi) : null;
-  const zoom = canZoom && closeTicks[0] > 0 && (chart.zero === false || (chart.zero !== true && (hi - lo) / hi < .25));
-  const ticks = zoom ? closeTicks : niceTicks(Math.min(0, ...values), Math.max(...values));
+  // A line or a point says its value by height alone, so when the values sit close together the axis follows them
+  // (141~146 from zero is a flat line). The caption says where the axis starts; chart.zero true keeps zero.
+  const follows = chart.type === 'line' || scatter;
+  const canZoom = (chart.type === 'bar' || follows) && values.length > 1 && lo > 0 && hi > lo;
+  const closeTicks = canZoom ? niceTicks(lo - (hi - lo) * (follows ? .08 : .6), hi) : null;
+  const zoom = canZoom && closeTicks[0] > 0 && (chart.zero === false || (follows && chart.zero !== true && (hi - lo) / hi < .5));
+  // Bars always include zero at both ends (all-negative bars hang from 0, not from the top of the box), and negative bars
+  // get a little room below so the value written under the longest one does not sit on the x labels (2026-12-17).
+  const isBar = chart.type === 'bar' || stacked || chart.type === 'area', room = isBar && lo < 0 ? (Math.max(0, hi) - lo) * .1 : 0;
+  const ticks = zoom ? closeTicks : niceTicks(Math.min(0, ...values) - room, isBar ? Math.max(0, ...values) : Math.max(...values));
   const floor = zoom ? ticks[0] : 0;
   const y = v => T + (H - T - B) * (1 - (v - ticks[0]) / (ticks.at(-1) - ticks[0]));
   const band = (W - L - R) / rows.length;
@@ -113,7 +121,8 @@ function CartesianChart({result: input, chart: spec, onColor = null}) {
   }
   const labels = rows.map(r => r[xi]);
   const legend = ys.length > 1 || y2s.length > 0 || chart.type !== 'bar';
-  const paint = painter(spec), ink = s => paint(yNames[s], s), ink2 = s => spec.colors?.[y2Names[s]] ?? PALETTE[3];
+  const paint = painter(spec), ink = s => { const lead = spec.colors?.[yNames[s]] ? -1 : yNames.indexOf(chart.follows?.[yNames[s]]); return lead >= 0 ? paint(yNames[lead], lead) : paint(yNames[s], s); },   // a forecast wears its own series' colour
+     ink2 = s => spec.colors?.[y2Names[s]] ?? PALETTE[3];
   // Second (right) axis for y2 series, drawn as lines.
   let right = null;
   if (y2s.length) {
@@ -199,18 +208,18 @@ function CartesianChart({result: input, chart: spec, onColor = null}) {
     </Frame>
     {at !== null && <div className={'chart-tip' + (x(at) > W * .62 ? ' is-left' : '')} role="status"
       style={{left: (x(at) / W * 100) + '%', top: (Math.max(T, tipTop) / H * 100) + '%'}}>
-      <b>{scatter ? `${chart.x}: ${full(rows[at][xi])}` : String(labels[at] ?? '')}</b>
-      {yNames.map((name, s) => <span key={name}><i style={{background: ink(s)}}/>{name}<em>{typeof rows[at][ys[s]] === 'number' ? fullOf(rows[at][ys[s]], name) : full(rows[at][ys[s]])}</em></span>)}
-      {y2Names.map((name, s) => <span key={name}><i style={{background: ink2(s)}}/>{name}<em>{full(rows[at][y2s[s]])}</em></span>)}
+      <b>{scatter ? `${plainName(chart.x)}: ${full(rows[at][xi])}` : String(labels[at] ?? '')}</b>
+      {yNames.map((name, s) => <span key={name}><i style={{background: ink(s)}}/>{plainName(name)}<em>{typeof rows[at][ys[s]] === 'number' ? fullOf(rows[at][ys[s]], name) : full(rows[at][ys[s]])}</em></span>)}
+      {y2Names.map((name, s) => <span key={name}><i style={{background: ink2(s)}}/>{plainName(name)}<em>{full(rows[at][y2s[s]])}</em></span>)}
     </div>}</div>
     <figcaption>{legend && yNames.map((name, s) => { const mark = chart.dashed?.includes(name) ? <i className="dash" style={{borderColor: ink(s)}}/> : <i style={{background: ink(s)}}/>;
-        return onColor ? <LegendPick key={name} name={name} open={pick === name} own={Boolean(spec.colors?.[name])} onOpen={()=>setPick(pick === name ? null : name)} onClose={()=>setPick(null)} onColor={onColor}>{mark}{name}</LegendPick>
-          : <span key={name}>{mark}{name}</span>; })}
+        return onColor ? <LegendPick key={name} name={name} open={pick === name} own={Boolean(spec.colors?.[name])} onOpen={()=>setPick(pick === name ? null : name)} onClose={()=>setPick(null)} onColor={onColor}>{mark}{plainName(name)}</LegendPick>
+          : <span key={name}>{mark}{plainName(name)}</span>; })}
       {y2Names.map((name, s) => { const mark = <i className="dash" style={{borderColor: ink2(s)}}/>;
-        return onColor ? <LegendPick key={name} name={name} open={pick === name} own={Boolean(spec.colors?.[name])} onOpen={()=>setPick(pick === name ? null : name)} onClose={()=>setPick(null)} onColor={onColor}>{mark}{name} (오른쪽 축)</LegendPick>
-          : <span key={name}>{mark}{name} (오른쪽 축)</span>; })}
+        return onColor ? <LegendPick key={name} name={name} open={pick === name} own={Boolean(spec.colors?.[name])} onOpen={()=>setPick(pick === name ? null : name)} onClose={()=>setPick(null)} onColor={onColor}>{mark}{plainName(name)} (오른쪽 축)</LegendPick>
+          : <span key={name}>{mark}{plainName(name)} (오른쪽 축)</span>; })}
       {bands.filter(b => b.label).map((b, k) => <span key={'band' + k}><i style={{background: ink(b.s), opacity: .3}}/>{b.label}</span>)}
-      <small>{zoom ? `세로축 ${fmt(ticks[0])}부터(차이 확대) · ` : ''}{chart.x} · {rows.length}개{result.rows.length > rows.length ? ` (처음 ${rows.length}개)` : ''}{input.truncated ? ` · 결과 ${input.total ? input.total.toLocaleString('ko-KR') + '행' : '1,000행 이상'} 중 앞부분만 그림 — 차트용으로 집계해 달라고 요청하세요` : ''}</small></figcaption>
+      <small>{zoom ? `세로축 ${fmt(ticks[0])}부터 · ` : ''}{legend ? '' : `${plainName(yNames[0])} · `}{plainName(chart.x)} · {rows.length}개{result.rows.length > rows.length ? ` (처음 ${rows.length}개)` : ''}{input.truncated ? ` · 결과 ${input.total ? input.total.toLocaleString('ko-KR') + '행' : '1,000행 이상'} 중 앞부분만 그림 — 차트용으로 집계해 달라고 요청하세요` : ''}</small></figcaption>
   </figure>;
 }
 
@@ -347,7 +356,7 @@ export function WaterfallChart({result}) {
       <span><i style={{background: fill(p)}}/>변화<em>{signed(p.delta)}{(p.total ? result.totalChangePct : p.changePct) !== null ? ` (${signed(p.total ? result.totalChangePct : p.changePct)}%)` : ''}</em></span>
       {!p.total && p.sharePct !== null && <span>전체 변화에서<em>{formatContribution(p.sharePct)}%</em></span>}
     </Tip>}</div>
-    <figcaption><span><i style={{background: 'var(--ok)'}}/>늘어남</span><span><i style={{background: 'var(--danger)'}}/>줄어듦</span>
+    <figcaption>{items.some(s => s.delta >= 0) && <span><i style={{background: 'var(--ok)'}}/>늘어남</span>}{items.some(s => s.delta < 0) && <span><i style={{background: 'var(--danger)'}}/>줄어듦</span>}
       <span><i style={{background: 'var(--accent-line)'}}/>전체 변화</span>
       <small>{result.valueColumn} · {result.groupColumn}별 · {result.earlier.from}~{result.earlier.to} → {result.later.from}~{result.later.to}</small></figcaption>
   </figure>;

@@ -187,8 +187,8 @@ function CellCard({run, number, revised, proposed, showAnswer, onReveal}) {
     <div className="chat-cell-head"><b>셀 {String(number).padStart(2,'0')}</b><span title={run.title}>{run.title}</span>{revised && <em>고침</em>}{proposed && <em>수정 제안</em>}
       <button type="button" className="link small-link" title="가운데 노트북에서 이 셀로 이동합니다"
         onClick={()=>onReveal(run.id)}>노트북에서 보기</button></div>
-    {run.specialistResult?.kind === 'custom' && <ul className="chat-cell-stats">{run.specialistResult.stats.slice(0, 4).map((s,i)=><li key={i}><small>{s.label}</small><b>{s.value}</b></li>)}</ul>}
-    {charted && <ResultChart result={run.result} chart={run.chart} formats={formats}/>}
+    {run.specialistResult?.kind === 'custom' && <ul className="chat-cell-stats">{run.specialistResult.stats.slice(0, run.specialistResult.simple?.lead ?? 4).map((s,i)=><li key={i}><small>{s.label}</small><b>{s.value}</b></li>)}</ul>}
+    {charted && <div data-chart-box><ResultChart result={run.result} chart={run.chart} formats={formats}/></div>}
     {/* With a chart the table is one click away: the card stays short and the chart leads. */}
     {run.result && (charted
       ? <details className="chat-cell-rows"><summary>표 보기 · {total.toLocaleString('ko-KR')}행</summary><div className="chat-cell-table"><table><thead><tr>{run.result.columns.map(c=><th key={c}>{c}</th>)}</tr></thead>
@@ -464,7 +464,8 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
   pickRef.current = detail => { if (!analysisId || !detail?.id) return;
     if (busy) return setSendError('지금 하는 작업이 끝난 뒤에 전문 에이전트를 골라 주세요.');
     setSendError(''); setView('chat');
-    analyzeTurn(`셀 ${String(detail.number ?? '').padStart(2,'0')}의 결과로 ${String(detail.name || '전문 에이전트').split(' · ')[0]} 실행`, {id:detail.id, cell:detail.cell ?? null, inputs:{}, ask:''}); };
+    const who = String(detail.name || '전문 에이전트').split(' · ')[0];
+    analyzeTurn(detail.cell ? `셀 ${String(detail.number ?? '').padStart(2,'0')}의 결과로 ${who} 실행` : `${who}으로 예측하고 싶어요`, {id:detail.id, cell:detail.cell ?? null, inputs:{}, ask:'', ...(detail.cell ? {} : {fresh:true})}); };
   useEffect(()=>{ const take = e => pickRef.current?.(e.detail);
     window.addEventListener('madbi:specialist-chat', take); return ()=>window.removeEventListener('madbi:specialist-chat', take); },[]);
   // "이렇게 할게요" → 실행: the settings decided in the conversation go straight to the specialist (no form).
@@ -654,8 +655,8 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
       {conversation.carry && <details className="carry-note"><summary>이전 대화 요약을 이어받음 (첫 질문에 함께 보냄)</summary><p>{conversation.carry}</p></details>}
       {conversation.turns.length === 0 && <div className="agent-empty">
         <p>{analyzing ? `분석할 내용을 말로 적으면 ${info.name}가 코드를 짜서 이 Mac에서 실행하고, 표·차트·해석을 여기에 보여 줍니다.` : `${info.name}에게 질문하면 이 Mac에 로그인된 ${info.name} CLI가 답합니다.`}</p>
-        {analyzing && <p><small>“매출 분석해 줘”처럼 넓게 물으면 여러 관점으로 나눠 분석하고 종합합니다. “지역별 비중을 도넛으로”처럼 구체적으로 물으면 그대로 하나를 만듭니다. 만든 분석은 가운데 노트북 셀로 저장됩니다.</small></p>}
-        <p><small>가운데에서 계산한 현재 결과를 함께 보낼 수 있습니다. 사용량은 해당 계정의 요금제 한도에서 차감됩니다.</small></p>
+        {analyzing && <p><small>“매출 분석해 줘”처럼 넓게 물어도, “지역별 비중을 도넛으로”처럼 콕 집어 물어도 됩니다. 결과는 가운데 노트북에 쌓입니다.</small></p>}
+        <p><small>사용량은 로그인한 계정의 요금제에서 차감됩니다.</small></p>
       </div>}
       {conversation.turns.map((turn,index)=>turn.role === 'user'
         ? <div key={index} className="bubble-user">{turn.text}{turn.attached && <small>현재 결과 첨부함</small>}
@@ -674,7 +675,7 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
             {turn.analysis?.skipped.map((line,i)=><small key={i}>건너뜀: {line}</small>)}
             {/* One cell: its answer is inside the card (turn.text keeps a copy for other agents). A plan: the summary goes below the cards. */}
             {turn.text && (!turn.analysis || turn.analysis.plan || turn.analysis.specialist) ? <Markdown text={turn.text}/> : null}
-            {turn.analysis?.specialist && turn.state !== 'streaming' && <span className="specialist-actions">
+            {turn.analysis?.specialist && turn.state !== 'streaming' && <span className="chat-run-actions">
               {!turn.analysis.missing?.length && turn.analysis.inputs && <button type="button" className="small primary" disabled={busy || turn.analysis.ran || turn.analysis.analysisId !== analysisId}
                 title={turn.analysis.analysisId !== analysisId ? '이 제안을 받은 분석을 열어야 실행할 수 있습니다' : '위 설정으로 바로 계산합니다(결과는 노트북 셀로 저장)'}
                 aria-label={`${turn.analysis.specialistName ?? '전문 에이전트'} ${turn.analysis.ran ? '실행함' : '실행'}`}
@@ -747,7 +748,7 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
         onChange={()=>setTarget(null)}/> <span>비교 근거 · <b>{target.label}</b>{groupLabel(target.group) && ' · '+groupLabel(target.group)}</span></label>}
       {analysisId && analyzing && !target && specialists.length > 0 && <div className={'agent-expert' + (expertSpec ? ' is-on' : '')}>
         <label><span>전문 모드</span><select aria-label="전문 모드" value={expert ?? ''} disabled={busy} onChange={e=>setExpert(e.target.value || null)}>
-          <option value="">끔 · 일반 분석</option>{specialists.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+          <option value="">끔 · 일반 분석</option>{specialists.filter(s=>s.shown || s.id === expert).map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
         {expertSpec && <button type="button" className="small" disabled={busy} onClick={()=>setExpert(null)}>끄기</button>}
         {expertSpec && <small>켜져 있는 동안 {expertSpec.name.split(' · ')[0]}에 맞는 요청은 설정을 대화로 정해 실행합니다. 표·차트 같은 일반 요청도 그대로 할 수 있어요.</small>}</div>}
       {sendError && <p className="agent-warn" role="alert">{sendError}</p>}

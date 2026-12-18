@@ -49,7 +49,7 @@ function LargeSource({source, analysisId}) {
   return <div className="large-source">
     <div className="analysis-toolbar"><h1>{source.name}</h1>
       <span>{source.large.rows.toLocaleString('ko-KR')}행 · {source.columns.length}열 · {mb.toFixed(mb < 10 ? 1 : 0)}MB</span></div>
-    <p><small>큰 파일은 원본을 이 Mac에 그대로 보관하고, 위의 자연어 분석이 DuckDB로 전체 행을 계산합니다. 빠른 계산·워크북 셀은 512KB·5,000행 이하 파일에서만 쓸 수 있습니다. 아래는 처음과 끝 5행입니다.</small></p>
+    <p><small>분석은 전체 행으로 계산합니다. 아래는 처음과 끝 5행만 보여 줍니다.</small></p>
     <DataGrid source={source} tail={tail ?? []} total={source.large.rows}/>
   </div>;
 }
@@ -411,7 +411,6 @@ export default function Workspace({ initialSource = sources[0], record = null, d
       <SavedAnalyses/>
     </details>}
     {record && <>
-      {sourcePicker}
       {tables.error && <p role="alert">{tables.error}</p>}
       <AiAnalysis tables={tables} key={record.id} analysisId={record.id} columns={initialSource.columns} onRuns={setRailRuns}
         onOpenWiki={slug=>setWiki({slug})} sourceName={initialSource.name}/>

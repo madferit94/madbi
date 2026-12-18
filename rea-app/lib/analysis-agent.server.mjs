@@ -138,7 +138,7 @@ function validChart(c) {
         ...(validColors(c.colors) ? { colors: validColors(c.colors) } : {}),
         // Scatter: join each series' points in row order (e.g. speed along a lap).
         ...(c.type === 'scatter' && c.connect === true ? { connect: true } : {}),
-        // Bars: true = axis from zero, false = close-up on the differences, unset = decided from the values.
+        // true = axis from zero, false = close-up; unset = bars from zero, lines and points follow close values.
         ...(c.zero === true || c.zero === false ? { zero: c.zero } : {}),
         // A reference line is a fixed number or a result column (its first value), e.g. an average computed in SQL.
         refLines: (Array.isArray(c.refLines) ? c.refLines : [])
@@ -202,7 +202,7 @@ function planPrompt(question, description, previous, wiki, params = [], cells = 
     '"specialist":null,"note":"가정이나 주의할 점 한 문장"}',
     CHART_GUIDE,
     'chart에는 마지막 단계의 결과 열 이름을 쓴다. hbar는 x에 항목, y에 값 열(들)을 넣고 SQL에서 순위를 정렬한다. histogram과 box는 개별 관측값을 한 행씩 반환한다. SQL로 구간별 건수나 사분위를 미리 집계하지 않는다. histogram은 y 한 열만 지정하고 요청에 따라 bins(정수 5~40)를 넣는다. box는 y 한 열과 선택 그룹 x를 지정한다. stacked100은 x별 각 성분의 원래 비음수 값을 반환한다. 비율 환산은 앱이 한다. donut은 x에 항목, y에 양수 값 열 하나를 넣고 항목은 8개 이하가 읽기 좋다(넘으면 앱이 나머지를 기타로 묶는다). heatmap은 (x, series, 값) 긴 형태로 반환하고 x·series에 두 범주 열, y에 값 열 하나를 넣는다. waterfall은 x에 단계, y에 각 단계의 증감값 열 하나를 순서대로 반환한다. 합계 막대는 앱이 붙인다.',
-    '결과가 (x, 구분, 값) 긴 형태면 chart.series에 구분 열 이름을 넣고 y에는 값 열 하나를 넣는다(histogram·box·donut·waterfall 제외, heatmap은 필수). 기존 bar·stacked·line·area·scatter에서 별도 오른쪽 축은 y2, 기준선은 refLines:[{"column":"결과의 기준값 열","label":"기준선 이름"}]으로 지정한다. 막대의 세로축은 값들이 서로 가까우면 화면이 알아서 차이를 확대해 그린다. 사용자가 0부터 그리라고 하면 chart.zero:true, 차이를 크게 보이라고 하면 chart.zero:false를 넣는다(그 밖에는 넣지 않는다). 사용자가 색을 지정했을 때만 chart.colors에 {"계열 또는 항목 이름":"#rrggbb"}를 넣는다(지정하지 않으면 넣지 않는다).',
+    '결과가 (x, 구분, 값) 긴 형태면 chart.series에 구분 열 이름을 넣고 y에는 값 열 하나를 넣는다(histogram·box·donut·waterfall 제외, heatmap은 필수). 오른쪽 축(y2)은 사용자가 두 값을 한 차트에 함께 그려 달라고 할 때만 쓴다. 단위·크기가 다른 값은 한 차트에 겹치지 말고 하나만 그리거나(나머지는 표·설명으로) 따로 셀을 제안하며, 거의 변하지 않는 값(예: 시즌마다 같은 경기 수)은 차트에 넣지 않는다. 그때 bar·stacked·line·area·scatter의 오른쪽 축은 y2, 기준선은 refLines:[{"column":"결과의 기준값 열","label":"기준선 이름"}]으로 지정한다. 막대의 세로축은 항상 0부터, 선·산점도는 값들이 가까우면 화면이 알아서 값 범위에 맞춘다. 값에 단위가 있으면 차트에 쓰이는 열 이름에 단위를 붙인다(예: 평균_구속_kmh, 매출_만원). 사용자가 0부터 그리라고 하면 chart.zero:true, 차이를 크게 보이라고 하면 chart.zero:false를 넣는다(그 밖에는 넣지 않는다). 사용자가 색을 지정했을 때만 chart.colors에 {"계열 또는 항목 이름":"#rrggbb"}를 넣는다(지정하지 않으면 넣지 않는다).',
     'specialist는 전문 에이전트가 필요 없으면 null, 예측·백테스트 요청이면 {"name":"timestral","time_column":"날짜 열","value_column":"값 열","mode":"backtest 또는 forecast"}, 이상치 요청이면 {"name":"anomaly","time_column":"날짜 열","value_column":"값 열"}, 그룹 차이 검정이면 {"name":"stattest","group_column":"결과의 그룹 열","value_column":"결과의 숫자 열"}, 상관이면 {"name":"correlation"}, 변화의 기여도 분해면 {"name":"contribution","time_column":"날짜 열","group_column":"구분 열","value_column":"값 열","weeks":4} 이다.',
     `사용자 요청: ${question}`,
   ].join('\n');
@@ -1479,8 +1479,8 @@ export async function converse(analysisId, { question, agent, model, effort, mad
   // not for this specialist (preparing a table, a chart, a question) goes on to the ordinary routing below.
   const pinned = held ?? (typeof specialist === 'string' ? models.find(m => m.id === specialist) : null);
   if (pinned) {
-    const picked = held && !pending.ask && !pending.ready;      // chosen on a cell just now: there is nothing to decline
-    const filled = await fillSpecialist(pinned, { question, agent, options, table, description, runs, prior: held ? pending : null, mayDecline: !picked }, emit);
+    const picked = held && !pending.ask && !pending.ready;      // chosen just now (on a cell or from the menu): there is nothing to decline
+    const filled = await fillSpecialist(pinned, { question, agent, options, table, description, runs, prior: held && (pending.cell || pending.ask || pending.ready) ? pending : null, mayDecline: !picked }, emit);
     if (filled.stopped) { emit({ type: 'route', kind: 'specialist-stop', name: pinned.name }); return { kind: 'answer', runs: [] }; }
     if (!filled.general) { emitSpecialist(emit, pinned, filled); return { kind: 'specialist', runs: [] }; }
   }
@@ -1690,7 +1690,7 @@ export async function runCustomSpecialist(analysisId, { id, inputs, agent, model
   try { const raw = JSON.parse(executed.final.rows[0][0]); output = validOutput(raw); learned = raw.learned ?? null; } catch {}
   if (!output) throw Object.assign(Error(`${spec.name}이(가) 정해진 모양의 결과를 돌려주지 않았습니다.`), { user: true });
   const main = output.tables[0] ?? null, picture = output.charts[0] ?? null;
-  const run = { id: randomUUID(), analysisId, createdAt: Date.now(), question: from ? `전문 에이전트 · ${spec.name} · 셀 ${String(from.number).padStart(2, '0')}(${from.title})의 결과로` : `전문 에이전트 · ${spec.name} · 원본 전체로`, title: spec.name,
+  const run = { id: randomUUID(), analysisId, createdAt: Date.now(), question: from ? `전문 에이전트 · ${spec.name} · 셀 ${String(from.number).padStart(2, '0')}(${from.title})의 결과로` : `전문 에이전트 · ${spec.name} · 원본 전체로`, title: output.simple?.title || spec.name,
     agent: AGENTS.has(agent) ? agent : 'claude', model: null, custom: true, manual: true, sourceId: table.sourceId, rows: description.rowCount, wikiUsed: [], freshSession: true,
     steps: [], outputs: [], note: '', chart: noChart(), result: main ? { columns: main.columns, rows: main.rows } : null,
     specialistResult: { kind: 'custom', id: spec.id, name: spec.name, version: spec.version, model: spec.kind === 'model', origin: spec.origin, inputs: given, from, ms: Date.now() - started, ...output, picture: picture ? 0 : null } };
@@ -1698,7 +1698,7 @@ export async function runCustomSpecialist(analysisId, { id, inputs, agent, model
     emit({ type: 'status', text: '결과를 해석하는 중…' });
     try {
       const reply = await ask(agent, [
-        `[MadBI 전문 에이전트 결과 해석] ‘${spec.name}’(${spec.summary})을 이 Mac에서 실행한 결과다. 이 결과만 근거로 한국어 4~6문장으로 설명하라.`,
+        `[MadBI 전문 에이전트 결과 해석] ‘${spec.name}’(${spec.summary})을 이 Mac에서 실행한 결과다. 이 결과만 근거로 한국어 3문장 이내로, 통계를 모르는 사람도 아는 쉬운 말로 설명하라(전문 용어·방법 이름 나열 금지).`,
         '숫자는 결과에 있는 것만 쓴다. 범위가 0을 포함하면 “차이가 확실하지 않다”고 분명히 말한다. 가정과 한계를 마지막 문장에 한 번 언급한다. 원인(의도·전술 등)은 이 자료로 판단할 수 없다고 본다. 코드 블록 없이.',
         JSON.stringify({ 입력: given, 숫자: output.stats, 검증: output.validation, 가정: output.assumptions, 주의: output.notes,
           표_앞부분: main ? { 열: main.columns, 행: main.rows.slice(0, 12), 전체행수: main.rows.length } : null }),

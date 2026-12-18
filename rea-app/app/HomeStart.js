@@ -49,7 +49,7 @@ export default function HomeStart() {
   return <div className="home-start">
     <div className="home-hero" role="region" aria-label="시작">
       <h1>데이터를 올리고, 말로 분석하세요</h1>
-      <p>CSV를 고르면 에이전트가 SQL·Python 코드를 짜서 이 Mac에서 실행하고 차트·표·해석을 만듭니다. 그 결과에 2층 전문 에이전트(표 예측·앞날 예측·묶기·이상한 행·두 대상 비교, Timestral)를 붙이면 검증 수치와 함께 더 깊이 봅니다. 실행은 입력을 확인한 뒤에만 합니다.</p>
+      <p>파일을 고르고 궁금한 걸 물어보면 차트·표·해석을 만들어 줍니다. 앞으로의 값 예측은 MadTime이 맡습니다.</p>
       <div className="home-actions"><SampleData className="home-sample"/></div>
       <LocalCsvPreview/>
     </div>

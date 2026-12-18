@@ -279,7 +279,9 @@ function Waterfall({result,chart,categories}) {
   const [at,move,clear,set,focus]=usePoint(steps.length,band,.5);
   const {ticks,y}=numericAxis(steps.flatMap(s=>[s.from,s.to]),true);
   const fill=s=>s.total ? 'var(--accent-line)' : s.delta>=0 ? 'var(--ok)' : 'var(--danger)';
-  const short=v=>write(v, chart.y[0]), signed=v=>(v>0?'+':'')+short(v);
+  // Small numbers all get the same decimals (+1.90 next to +0.41, not +1.9) so the bars read as one set (2026-12-17).
+  const big=Math.max(0,...steps.map(s=>Math.abs(s.total ? s.to : s.delta)).filter(Number.isFinite)), dp=big<10 ? 2 : big<100 ? 1 : null;
+  const short=v=>dp===null ? write(v, chart.y[0]) : v.toLocaleString('ko-KR',{minimumFractionDigits:dp,maximumFractionDigits:dp}), signed=v=>(v>0?'+':'')+short(v);
   const p=steps[at];
   return <figure className="chart-card result-variant" data-chart-type="waterfall">
     {steps.length>0 && <div className="chart-plot"><Frame interactive ticks={ticks} formatTick={axisLabel} y={y} x={x} labels={steps.map(s=>label(s.label))}
@@ -294,7 +296,7 @@ function Waterfall({result,chart,categories}) {
       {at!==null && <Guide x={x(at)}/>}
     </Frame>{p && <Tip x={x(at)} top={y(Math.max(p.from,p.to))} title={label(p.label)}>
       {p.total ? spanLine('합계',number(p.to)) : [spanLine('변화',(p.delta>0?'+':'')+number(p.delta)),spanLine('누적',number(p.to))]}</Tip>}</div>}
-    <figcaption><span><i style={{background:'var(--ok)'}}/>늘어남</span><span><i style={{background:'var(--danger)'}}/>줄어듦</span><span><i style={{background:'var(--accent-line)'}}/>합계</span>
+    <figcaption>{steps.some(s=>!s.total && s.delta>=0) && <span><i style={{background:'var(--ok)'}}/>늘어남</span>}{steps.some(s=>!s.total && s.delta<0) && <span><i style={{background:'var(--danger)'}}/>줄어듦</span>}<span><i style={{background:'var(--accent-line)'}}/>합계</span>
       <small>{chart.y[0]} · {chart.x} 순서대로 누적{steps.length ? '' : ' · 값 없음'}<RowCount result={result}/></small></figcaption>
   </figure>;
 }

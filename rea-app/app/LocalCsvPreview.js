@@ -158,25 +158,20 @@ export default function LocalCsvPreview() {
 
   return <section aria-label="로컬 CSV 미리보기" className="csv-preview">
     {dragging && <div className="drop-overlay" aria-hidden="true"><div>CSV 파일을 놓으면 미리보기를 엽니다</div></div>}
-    <h2>로컬 CSV 미리보기</h2>
-    <div className="file-pick"><span id="csv-pick-label">CSV·엑셀 파일 선택</span>
+    <div className="file-pick"><span id="csv-pick-label">내 파일</span>
       <input ref={fileInput} type="file" className="visually-hidden" tabIndex={-1} aria-hidden="true" disabled={starting} accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         onChange={e=>{ setPicked(e.target.files[0]?.name ?? ''); choose(e); }}/>
       <button type="button" className="file-pick-button" disabled={starting} aria-describedby="csv-pick-label"
         onClick={()=>fileInput.current?.click()}>파일 고르기…</button>
       <span className="file-pick-name" aria-live="polite">{picked || '선택한 파일 없음 · 창에 끌어다 놓아도 됩니다'}</span></div>
-    <p>CSV(UTF-8 · 엑셀 한글 CP949 자동 변환)나 엑셀(.xlsx) 파일의 헤더와 처음 {previewRows}개 행을 먼저 확인합니다.</p>
+    {!table && <p><small>CSV나 엑셀(.xlsx) · 200MB까지</small></p>}
     {workbook && workbook.book.sheets.length > 1 && <p className="sheet-pick"><label>시트 <select value={workbook.sheet} disabled={starting}
       onChange={e=>choose({target:{files:[workbook.file]}, workbook:workbook.book, sheet:e.target.value})}>
       {workbook.book.sheets.map(name=><option key={name}>{name}</option>)}</select></label> <small>시트 {workbook.book.sheets.length}개 중 하나를 원본으로 씁니다</small></p>}
     {message && <p role="status">{message}</p>}
     {table && <>
-      <p>‘이 CSV로 질문하기’를 누르면 파일 전체를 검증한 뒤 파일명·헤더·모든 데이터 행을 새 분석과 함께 이 Mac의
-         이 앱의 데이터 폴더에만 저장합니다(위치는 설정에서 확인). 미리보기만 열면 저장하지 않습니다.</p>
-      {table.manyRows ? <p>{table.wide ? `열이 많은 파일(${table.columns.length.toLocaleString('ko-KR')}열)` : `행이 많은 파일(약 ${table.manyRows.toLocaleString('ko-KR')}행)`}: 원본을 그대로 보관하고 자연어 분석(DuckDB)으로 전체 행을 계산합니다. 빠른 계산·워크북 셀은 {maxRows.toLocaleString('ko-KR')}행·{maxColumns}열·셀 {maxCells.toLocaleString('ko-KR')}개 이하에서만 됩니다.</p>
-        : table.large ? <p>큰 파일({(table.large/1024/1024).toFixed(1)}MB): 원본을 그대로 보관하고 자연어 분석(DuckDB)으로 전체 행을 계산합니다. 최대 200MB · {maxLargeColumns.toLocaleString('ko-KR')}열. 빠른 계산·워크북 셀은 512KB 이하에서만 됩니다.</p>
-        : <p>512KB · {maxRows.toLocaleString('ko-KR')}행 · {maxColumns}열 이하면 빠른 계산·워크북 셀까지 쓸 수 있습니다. 더 큰 파일(200MB까지)은 자연어 분석 전용으로 열립니다</p>}
-      <button disabled={starting} onClick={()=>start()}>{starting ? '검증 및 저장 중…' : '이 CSV로 질문하기'}</button>
+      <p className="csv-start"><button className="primary" disabled={starting} onClick={()=>start()}>{starting ? '파일을 확인하고 저장하는 중…' : '이 파일로 분석 시작'}</button>
+        <small>처음 {table.rows.length}행 미리보기입니다. 시작하면 파일을 이 Mac에만 저장합니다.</small></p>
       <DataGrid source={table}/>
       <ForecastPreparation name={table.name} columns={table.columns} disabled={starting}/>
       {!table.large && <StartAnalysisCell onStart={start} disabled={starting}/>}

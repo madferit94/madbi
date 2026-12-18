@@ -205,7 +205,7 @@ export default function Dashboard({runs, title, analysisId, family, onRecomputed
     <DashInputs analysisId={analysisId} onRecomputed={onRecomputed} onValues={setValues}
       note={hidden ? `입력 값이 회차 ${parentRound.number} 때와 달라, 입력을 쓰는 셀 결과 카드에는 이전 회차 대비를 표시하지 않습니다.` : ''}/>
     <RoundCards analysisId={analysisId} family={family}/>
-    <div className="dash-grid is-free" ref={grid}>{placed.map(run=>{
+    <div className={'dash-grid is-free' + (placed.length <= 4 ? ' is-few' : '')} ref={grid}>{placed.map(run=>{
       const b = run.specialistResult?.backtest;
       const chart = run.chart?.type && run.chart.type !== 'none';
       const custom = run.specialistResult?.kind === 'custom' ? run.specialistResult : null;
@@ -217,8 +217,9 @@ export default function Dashboard({runs, title, analysisId, family, onRecomputed
         <h2 className="dash-handle" draggable title="끌어서 자리 옮기기" onDragStart={e=>{ setDragged(run.id); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', run.id); } catch {} }}
           onDragEnd={()=>{ setDragged(null); setTarget(null); }}>{run.title}</h2>
         <span className="dash-resize" role="separator" aria-label={run.title + ' 카드 크기 조절'} title="끌어서 크기 조절" onPointerDown={e=>startResize(e, run.id, wide)}/>
-        {custom && <div className="dash-kpis is-custom">{custom.stats.slice(0, 3).map((s,i)=><div key={i}><small>{s.label}</small><b className={String(s.value).length > 12 ? 'is-long' : undefined}>{s.value}</b>{s.note && <small>{s.note}</small>}</div>)}</div>}
-        {custom?.validation && <p className="dash-check" data-ok={custom.validation.passed === true ? 'yes' : custom.validation.passed === false ? 'no' : 'unknown'}><b>{custom.validation.label.startsWith('검증 ') ? custom.validation.label : custom.validation.passed === true ? '검증 통과' : custom.validation.passed === false ? '검증 미달' : '검증'}</b> {custom.validation.label.startsWith('검증 ') ? '' : custom.validation.label + ': '}{custom.validation.value} <small>· 전체 결과는 노트북에서</small></p>}
+        {custom && <div className={'dash-kpis is-custom' + (custom.simple ? ' is-simple' : '')}>{custom.stats.slice(0, custom.simple?.lead ?? 3).map((s,i)=><div key={i}><small>{s.label}</small><b className={String(s.value).length > 12 ? 'is-long' : undefined}>{s.value}</b>{s.note && <small>{s.note}</small>}</div>)}</div>}
+        {custom?.simple && <p className="dash-check" data-ok={custom.validation?.passed === true ? 'yes' : custom.validation?.passed === false ? 'no' : 'unknown'}>{custom.simple.trust}</p>}
+        {custom?.validation && !custom.simple && <p className="dash-check" data-ok={custom.validation.passed === true ? 'yes' : custom.validation.passed === false ? 'no' : 'unknown'}><b>{custom.validation.label.startsWith('검증 ') ? custom.validation.label : custom.validation.passed === true ? '검증 통과' : custom.validation.passed === false ? '검증 미달' : '검증'}</b> {custom.validation.label.startsWith('검증 ') ? '' : custom.validation.label + ': '}{custom.validation.value} <small>· 전체 결과는 노트북에서</small></p>}
         {b && <div className="dash-kpis"><div><small>Timestral 평균 오차</small><b>{b.mape}%</b></div>
           <div><small>구간 적중</small><b>{b.coverage}/{b.total}주</b></div><div><small>기준(지난주 값)</small><b>{b.naiveMape}%</b></div></div>}
         {run.specialistResult?.kind === 'anomaly' && <div className="dash-kpis"><div><small>이상치</small><b>{run.specialistResult.anomalies.length}개</b></div>
@@ -237,7 +238,7 @@ export default function Dashboard({runs, title, analysisId, family, onRecomputed
             : <Mini result={run.result} previous={comparable(run) ? before.get(run.roundSource) : undefined} round={parentRound?.number} view={run.tableView}/>}
         {!run.result && !run.specialistResult && run.steps?.length > 0 && <p className="dash-note is-stale" role="status">
           <small>계산 실패</small> · {run.outputs?.find(o=>!o.ok)?.error ?? '결과가 없습니다. 노트북에서 셀을 확인하세요.'}</p>}
-        {(run.specialistAnswer || run.answer) && <p className={'dash-note' + (!run.specialistAnswer && run.answerStale ? ' is-stale' : '')}>
+        {!custom?.simple && (run.specialistAnswer || run.answer) && <p className={'dash-note' + (!run.specialistAnswer && run.answerStale ? ' is-stale' : '')}>
           {!run.specialistAnswer && run.answerStale && <small title="코드 수정·파라미터 변경 전에 쓴 해석입니다. 수치는 위 결과를 따르세요.">이전 결과 기준 해석 · </small>}
           {firstSentence(run.specialistAnswer || run.answer)}</p>}
       </article>;
