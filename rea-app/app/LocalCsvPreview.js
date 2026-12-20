@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { parse } from 'csv-parse/browser/esm/sync';
 import { useRouter } from 'next/navigation';
 import { openWorkbook, sheetToCsvFile } from '../lib/xlsx-read.client';
-import { csvOptions, maxBytes, maxRows, maxColumns, maxCells, maxLargeBytes, maxLargeColumns } from '../lib/csv-policy';
+import { csvSeparator, dropPreamble, skippedNote, toCommaCsv } from '../lib/csv-file.client';
+import { csvOptions, maxBytes, maxRows, maxColumns, maxCells, maxLargeBytes, maxLargeColumns, tableColumnNames } from '../lib/csv-policy';
 import DataGrid from './DataGrid';
 import {StartAnalysisCell,analysisDestination} from './StartAnalysisCell';
 import ForecastPreparation from './ForecastPreparation';
@@ -20,6 +21,7 @@ export default function LocalCsvPreview() {
   const busy = useRef(false);
   const [starting, setStarting] = useState(false);
   const [picked, setPicked] = useState('');
+  const [separators, setSeparators] = useState(null);   // {source, options:[[char, columns]], used} when the file can be read two ways
   const [workbook, setWorkbook] = useState(null);   // {book, file, sheet} while an Excel file is chosen
   const fileInput = useRef(null);
   const router = useRouter();
@@ -49,9 +51,11 @@ export default function LocalCsvPreview() {
   async function choose(event) {
     const version = ++selection.current;
     let file = event.target.files[0];
+    const source = file, sheetFile = /\.xlsx$/i.test(file?.name ?? '');
     selected.current = null;
     setTable(null);
     setMessage('');
+    setSeparators(null);
     if (!file) return;
     // Excel workbook: read it here, let the user pick a sheet, and go on with that sheet as CSV.
     if (/\.xlsx$/i.test(file.name)) {
@@ -101,6 +105,17 @@ export default function LocalCsvPreview() {
       } else if (head[0] === 0xEF && head[1] === 0xBB && head[2] === 0xBF) {
         file = new File([file.slice(3)], file.name, { type: 'text/csv' });
       }
+      // A title or source lines above the table (statistics-site downloads, report sheets): read from the table on.
+      const table = await dropPreamble(file);
+      if (table !== file) { file = table; converted += skippedNote(table); }
+      // Two separators can both give tidy columns (a comma inside the first column of a semicolon file): the user picks.
+      const options = sheetFile ? [] : csvSeparator(await file.slice(0, Math.min(file.size, 256 * 1024)).text(), true);
+      const used = event.separator ?? (options.some(o => o[0] === ',') || !options.length ? ',' : options[0][0]);
+      const comma = await toCommaCsv(file, options.length > 1 ? used : null);
+      if (comma !== file) { file = comma; converted += '쉼표가 아닌 구분 기호(세미콜론·탭)를 쉼표로 바꿔 읽었습니다. '; }
+      if (comma.decimalColumns) converted += `소수점이 쉼표로 적힌 열 ${comma.decimalColumns}개(예: 2,6)를 점(2.6)으로 바꿔 숫자로 읽었습니다. `;
+      if (comma.openQuoteLine) converted += `${comma.openQuoteLine.toLocaleString('ko-KR')}번째 줄에서 연 따옴표가 닫히지 않아 그 뒤가 모두 한 칸으로 읽혔습니다. 파일을 확인해 주세요. `;
+      if (version === selection.current && options.length > 1) setSeparators({ source, options, used });
       if (version !== selection.current) return;
       if (file.size > maxLargeBytes) { setMessage('200MB 이하의 CSV를 선택해 주세요.'); return; }
     } catch {
@@ -128,7 +143,7 @@ export default function LocalCsvPreview() {
       const dataRows = large ? 0 : Math.max(0, text.split('\n').filter(line => line.trim()).length - 1);
       const manyRows = !large && (wide || dataRows > maxRows || dataRows * columns.length > maxCells);
       selected.current = { file, id: crypto.randomUUID(), cellIds:{}, large: large || manyRows };
-      setTable({ name: file.name, columns, rows, large: large || manyRows ? file.size : null, manyRows: manyRows ? dataRows : 0, wide });
+      setTable({ name: file.name, columns: tableColumnNames(columns), rows, large: large || manyRows ? file.size : null, manyRows: manyRows ? dataRows : 0, wide });
       setMessage(converted);
     } catch {
       if (version === selection.current) {
@@ -169,6 +184,9 @@ export default function LocalCsvPreview() {
       onChange={e=>choose({target:{files:[workbook.file]}, workbook:workbook.book, sheet:e.target.value})}>
       {workbook.book.sheets.map(name=><option key={name}>{name}</option>)}</select></label> <small>시트 {workbook.book.sheets.length}개 중 하나를 원본으로 씁니다</small></p>}
     {message && <p role="status">{message}</p>}
+    {separators && <p role="status" className="separator-pick">이 파일은 두 가지로 읽을 수 있습니다 ·{' '}
+      {separators.options.map(([d, n])=><button key={d} type="button" className="small" disabled={starting} aria-pressed={separators.used === d}
+        onClick={()=>choose({target:{files:[separators.source]}, separator:d})}>{({',':'쉼표로', ';':'세미콜론으로', '\t':'탭으로', '|':'세로줄로'})[d]} 나누기({n}열){separators.used === d ? ' · 지금' : ''}</button>)}</p>}
     {table && <>
       <p className="csv-start"><button className="primary" disabled={starting} onClick={()=>start()}>{starting ? '파일을 확인하고 저장하는 중…' : '이 파일로 분석 시작'}</button>
         <small>처음 {table.rows.length}행 미리보기입니다. 시작하면 파일을 이 Mac에만 저장합니다.</small></p>

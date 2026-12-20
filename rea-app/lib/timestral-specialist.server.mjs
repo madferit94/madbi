@@ -152,7 +152,7 @@ export async function sequenceForecast(table, inputs) {
   }
   // Several rows on one step: a number is averaged, a word is taken from the first row.
   const one = list => !list.length ? null : list.every(x => Number.isFinite(Number(x))) ? list.reduce((a, x) => a + Number(x), 0) / list.length : String(list[0]);
-  if (subjects.size > 6) throw Object.assign(Error(`대상이 ${subjects.size}개입니다. 비교할 대상만 남긴 셀을 먼저 만들고(6개까지), 그 셀의 결과로 실행해 주세요.`), { user: true });
+  if (subjects.size > 12) throw Object.assign(Error(`대상이 ${subjects.size}개입니다. 비교할 대상만 남긴 셀을 먼저 만들고(12개까지), 그 셀의 결과로 실행해 주세요.`), { user: true });
   if (!subjects.size) throw Object.assign(Error('순서와 숫자로 읽을 수 있는 행이 없습니다.'), { user: true });
   const cmp = (a, b) => byOrder(a.key.slice(0, 3), b.key.slice(0, 3)) || byOrder(a.key.slice(3), b.key.slice(3));
   const series = {}, labels = {}, past = {}, next = {};

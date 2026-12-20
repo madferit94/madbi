@@ -312,7 +312,8 @@ function turn(request, response, body) {
     if (open) response.write(JSON.stringify(event) + '\n');
   };
   const child = spawn(command.file, command.args, { cwd: work, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
-  const timer = setTimeout(() => child.kill('SIGTERM'), 10 * 60 * 1000);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM'); }, 10 * 60 * 1000);
   const onLine = parser(agent, emit, body.model, body.session ?? null);
   let buffer = '';
   child.stdout.on('data', chunk => {
@@ -336,7 +337,9 @@ function turn(request, response, body) {
     if (buffer.trim()) onLine(buffer.trim());
     if (!sawFinal && !sawError) {
       const hint = /log ?in|auth|sign in|unauthori[sz]ed/i.test(stderr) ? ' 로그인이 필요할 수 있습니다.' : '';
-      emit({ type: 'error', message: AGENTS[agent].label + ' 응답이 끝나지 않았습니다(종료 코드 ' + code + ').' + hint });
+      emit({ type: 'error', message: timedOut   // our own 10-minute stop: say so in words, not as exit code 143
+        ? AGENTS[agent].label + '가 10분 안에 답을 끝내지 못해 멈췄습니다. 잠시 뒤 다시 보내거나, 요청을 작게 나누거나, 다른 에이전트로 바꿔 보세요.'
+        : AGENTS[agent].label + ' 응답이 끝나지 않았습니다(종료 코드 ' + code + ').' + hint });
     }
     open = false;
     response.end();

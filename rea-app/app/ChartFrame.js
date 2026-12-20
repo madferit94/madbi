@@ -30,8 +30,15 @@ const short = (v, room = 0, size = 12) => { const s = String(v ?? '');
   if (s.length <= 10 || textWidth(s, size) <= room) return s;
   let out = [...s]; while (out.length > 9 && textWidth(out.join('') + '…', size) > Math.max(room, textWidth(s.slice(0, 9) + '…', size))) out.pop();
   return out.join('') + '…'; };
+// Hourly (or finer) labels: a shown label on the same day as the shown label before it reads HH:MM instead of repeating MM/DD.
+const CLOCK = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/;
+const clockLabels = (labels, every) => { let day = null;
+  return labels.map((label, i) => { if (i % every) return null;
+    const m = CLOCK.exec(String(label ?? '')), time = m && m[1] === day && m[2] !== '00:00' ? m[2] : null;
+    day = m?.[1] ?? null; return time; }); };
 
-export function Frame({ticks, y, children, labels, x, caption, right, onMove, onLeave, left = L, formatTick = fmt, interactive = false}) {
+// xTicks: [[position, value], …] for a number x axis (a scatter plot), drawn under the plot instead of category labels.
+export function Frame({ticks, y, children, labels, x, caption, right, onMove, onLeave, left = L, formatTick = fmt, interactive = false, xTicks = null}) {
   // The drawing scales with its box, and so would its text: in a narrow column axis text is drawn larger (and sparser)
   // so that it still reads at about 12px on screen.
   const box = useRef(null); const [grow, setGrow] = useState(1);
@@ -39,14 +46,18 @@ export function Frame({ticks, y, children, labels, x, caption, right, onMove, on
     const watch = new ResizeObserver(([entry])=>{ const w = entry.contentRect.width; if (w > 0) setGrow(Math.min(1.7, Math.max(1, W / w))); });
     watch.observe(el); return ()=>watch.disconnect(); },[]);
   const size = Math.round(12 * grow * 10) / 10;
-  const every = Math.max(1, Math.ceil(labels.length / Math.max(3, Math.round(8 / grow))));
+  // Up to 12 short labels (months, weekdays, …) all show when they fit side by side; longer lists keep every n-th label as before.
+  const fitAll = labels.length <= 12 && labels.length * (Math.max(0, ...labels.map(label => textWidth(short(label, 0, size), size))) + 12 * grow) <= W - left - R;
+  const every = fitAll ? 1 : Math.max(1, Math.ceil(labels.length / Math.max(3, Math.round(8 / grow))));
   const rows = grow > 1.25 ? ticks.filter((_, i)=>i % 2 === 0 || ticks.length <= 4) : ticks;
+  const times = clockLabels(labels, every);
   return <svg ref={box} viewBox={`0 0 ${W} ${H}`} className="analysis-chart" role={interactive ? "group" : "img"} aria-label={caption} onMouseMove={onMove} onMouseLeave={onLeave}>
     {ticks.map(t => <g key={t}><line x1={left} x2={W - R} y1={y(t)} y2={y(t)} style={{stroke:'var(--chart-grid)'}}/>
       {rows.includes(t) && <text x={left - 8} y={y(t) + 4} textAnchor="end" fontSize={size}>{formatTick(t)}</text>}</g>)}
     {right && right.ticks.map(t => <text key={'r' + t} x={W - 2} y={right.y(t) + 4} textAnchor="end" fontSize="11" style={{fill: PALETTE[3]}}>{fmt(t)}</text>)}
     {children}
-    {labels.map((label, i) => i % every === 0 && <text key={i} className="axis-x" x={x(i)} y={H - B + 20} textAnchor="middle" fontSize={size}>{short(label, (W - left - R) / Math.max(1, labels.length) * every - 8, size)}</text>)}
+    {labels.map((label, i) => i % every === 0 && <text key={i} className="axis-x" x={x(i)} y={H - B + 20} textAnchor="middle" fontSize={size}>{times[i] ?? short(label, (W - left - R) / Math.max(1, labels.length) * every - 8, size)}</text>)}
+    {xTicks?.map(([at, v], i) => (grow <= 1.25 || i % 2 === 0 || xTicks.length <= 4) && <text key={'xt' + i} className="axis-x" x={at} y={H - B + 20} textAnchor="middle" fontSize={size}>{fmt(v)}</text>)}
   </svg>;
 }
 

@@ -226,6 +226,10 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
   const [expert,setExpert] = useState(null);
   useEffect(()=>{ fetch('/api/specialists',{cache:'no-store'}).then(r=>r.ok ? r.json() : null).then(b=>setSpecialists(b?.custom ?? [])).catch(()=>{}); },[]);
   const expertSpec = specialists.find(s=>s.id === expert) ?? null;
+  // Pipeline mode: while on, a request is split into steps that each read the result of the step before.
+  const [pipe,setPipe] = useState(false);
+  // Which table new analyses read when the notebook has a cleaned one: 'clean' (default), 'raw', or 'auto' (the agent decides).
+  const [readFrom,setReadFrom] = useState('clean');
   const [current,setCurrent] = useState(null);
   const [attach,setAttach] = useState(true);
   const [useWiki,setUseWiki] = useState(true);
@@ -241,7 +245,11 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
   // On an analysis page the chat can tell the agent what the table looks like.
   const [analysisId,setAnalysisId] = useState(null);
   // Another analysis: specialist mode does not follow the user there.
-  useEffect(()=>{ setExpert(null); },[analysisId]);
+  useEffect(()=>{ setExpert(null); setPipe(false); setReadFrom('clean'); },[analysisId]);
+  // The newest cleaning cell of the open notebook (same rule as the server: by when it was made).
+  const cleanCell = (list=>{ let at = -1; const made = r=>r.clean.madeAt ?? r.createdAt ?? 0;
+    list.forEach((r,i)=>{ if (r.clean && r.result && !r.error && !r.clean.tooLarge && (at < 0 || made(r) >= made(list[at]))) at = i; });
+    return at < 0 ? null : {id:list[at].id, number:at + 1}; })(notebooks[analysisId] ?? []);
   useEffect(()=>{ setAnalysisId(/^\/analysis\/([a-f0-9-]{36})/.exec(window.location.pathname)?.[1] ?? null); },[]);
   const [carrying,setCarrying] = useState(false);
   // The compared metric group questions are about (‘지난 회차와 비교’). It stays for follow-ups
@@ -397,7 +405,7 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
       const level = {low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max'}[setting.effort];
       const settings = await json('/api/settings');
       const response = await fetch(`/api/analyses/${analysisId}/converse`,{method:'POST',headers:{'Content-Type':'application/json'}, signal:controller.signal,
-        body:JSON.stringify({question, agent, madeIds, ...(expertSpec ? {specialist:expertSpec.id} : {}), ...(pending ? {pending} : {}), count:settings?.settings?.exploreCount ?? 4, share:{sample:useSchema, wiki:useWiki},
+        body:JSON.stringify({question, agent, madeIds, ...(expertSpec ? {specialist:expertSpec.id} : {}), ...(pipe && analyzing && !target && !expertSpec && !pending ? {pipeline:true} : {}), ...(cleanCell && readFrom !== 'auto' ? {source:readFrom} : {}), ...(pending ? {pending} : {}), count:settings?.settings?.exploreCount ?? 4, share:{sample:useSchema, wiki:useWiki},
           model:agent === 'antigravity' ? (setting.model ? (level ? `${setting.model} (${level})` : setting.model) : undefined) : setting.model || undefined,
           effort:agent === 'antigravity' ? undefined : setting.effort || undefined})});
       if (!response.ok || !response.body) throw Error((await response.json().catch(()=>null))?.error || '보내지 못했습니다.');
@@ -425,7 +433,7 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
                   : `**${name}** · ${from}로 이렇게 할게요.${item.note ? ' ' + item.note : ''}` + (lines ? `\n\n${lines}` : '') + `\n\n아래 **실행**을 누르면 계산하고, 결과는 노트북 셀로 저장됩니다. 바꿀 것이 있으면 말로 알려 주세요.`,
                 analysis:{...t.analysis, kind:'specialist', specialist:item.id, specialistName:name, inputs:item.inputs, cell:item.cell, missing:item.missing ?? [], ask:item.ask ?? '', shown}})); }
             else if (item.kind === 'specialist') patchLast(t=>({...t, text:`전문 에이전트 **${item.name}**(으)로 볼 수 있는 질문입니다. ${item.summary}\n\n아래 버튼을 누르면 입력을 확인하는 창이 열립니다. 거기서 실행해야 계산이 시작되고, 결과는 노트북 셀로 저장됩니다.`, analysis:{...t.analysis, kind:'specialist', specialist:item.id, specialistName:String(item.name ?? '').split(' · ')[0]}}));
-            else patchAnalysis(a=>({...a, kind:item.kind})); }
+            else patchAnalysis(a=>({...a, kind:item.kind, ...(item.start ? {start:item.start} : {})})); }
           // A cell is revised by the agent that wrote it, with that agent's default model.
           if (item.type === 'run' && (item.revised || item.proposed) && AGENTS[item.run.agent] && item.run.agent !== agent) patchLast(t=>({...t, agent:item.run.agent, model:undefined}));
           if (item.type === 'questions') patchAnalysis(a=>({...a, plan:item.questions}));
@@ -667,7 +675,8 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
               title="같은 질문을 가운데 분석으로 실행해 코드·차트·표가 있는 셀을 만듭니다"
               onClick={()=>window.dispatchEvent(new CustomEvent('madbi:run-analysis',{detail:{question:turn.text, agent}}))}>분석 셀로 실행 →</button>}</div>
         : <div key={index} className={'bubble-agent' + (turn.state === 'error' ? ' is-error' : '') + (turn.analysis ? ' has-cells' : '')}>
-            {turn.analysis?.plan && <ol className="chat-plan" aria-label="분석 계획">{turn.analysis.plan.map((q,i)=>
+            {turn.analysis?.plan && turn.analysis.kind === 'pipeline' && <small className="chat-plan-kind">파이프라인 · {turn.analysis.start ? `셀 ${String(turn.analysis.start).padStart(2,'0')}의 결과에서 시작 · ` : ''}각 단계가 앞 단계의 결과를 이어받습니다</small>}
+            {turn.analysis?.plan && <ol className="chat-plan" aria-label={turn.analysis.kind === 'pipeline' ? '파이프라인 단계' : '분석 계획'}>{turn.analysis.plan.map((q,i)=>
               { const mark = turn.analysis.marks ? turn.analysis.marks[i] : turn.analysis.skipped.length ? 'unknown' : i < turn.analysis.cells.length ? 'done' : 'wait';
                 return <li key={i} className={mark === 'done' ? 'is-done' : mark === 'skipped' || mark === 'failed' ? 'is-failed' : ''}>{q}{mark === 'skipped' && <small> · 건너뜀</small>}{mark === 'failed' && <small> · 실행 실패</small>}</li>; })}</ol>}
             {turn.analysis?.cells.map(cell=>{ const runs = notebooks[turn.analysis.analysisId], at = runs?.findIndex(r=>r.id === cell.id) ?? -1;
@@ -751,11 +760,19 @@ export default function AgentChat({onClose, closeLabel = '대화 접기'}) {
           <option value="">끔 · 일반 분석</option>{specialists.filter(s=>s.shown || s.id === expert).map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
         {expertSpec && <button type="button" className="small" disabled={busy} onClick={()=>setExpert(null)}>끄기</button>}
         {expertSpec && <small>켜져 있는 동안 {expertSpec.name.split(' · ')[0]}에 맞는 요청은 설정을 대화로 정해 실행합니다. 표·차트 같은 일반 요청도 그대로 할 수 있어요.</small>}</div>}
+      {analysisId && canAnalyze && cleanCell && <div className="agent-expert agent-read">
+        <label title="정리한 데이터 셀이 있을 때, 새 분석과 전문 에이전트가 어느 표를 읽을지 정합니다"><span style={{whiteSpace:'nowrap'}}>읽을 자료</span><select aria-label="읽을 자료" value={readFrom} disabled={busy} onChange={e=>setReadFrom(e.target.value)}>
+          <option value="clean">정리본 · 셀 {String(cleanCell.number).padStart(2,'0')}</option><option value="raw">정리 전 원본</option><option value="auto">에이전트가 고름</option></select></label>
+        <small>{readFrom === 'clean' ? '질문에 ‘원본’이라고 쓰면 그 질문만 원본을 읽습니다.' : readFrom === 'raw' ? '질문에 ‘정리본’이라고 쓰면 그 질문만 정리본을 읽습니다.' : '어느 쪽을 읽었는지는 셀에 표시됩니다.'}</small></div>}
+      {analysisId && canAnalyze && (()=>{ const why = !analyzeOn ? '‘분석으로 실행’을 켜면 쓸 수 있습니다' : target ? '‘비교 근거’를 풀면 쓸 수 있습니다' : expertSpec ? '전문 모드를 끄면 쓸 수 있습니다' : '';
+        return <div className={'agent-expert agent-pipe' + (pipe && !why ? ' is-on' : '')}>
+        <label title="켜 두면 요청을 ‘정리 → 계산 → 그림’처럼 이어지는 단계로 나눠 차례로 실행합니다(끌 때까지)"><input type="checkbox" checked={pipe && !why} disabled={busy || Boolean(why)} onChange={e=>setPipe(e.target.checked)}/><span>파이프라인 모드</span></label>
+        {why ? <small>{why}</small> : pipe && <small>요청을 이어지는 단계로 나눠 차례로 실행합니다. 각 단계는 앞 단계의 결과를 받아 쓰고, 단계마다 셀이 하나씩 생깁니다. 예: “2024년 경기만 남기고, 팀별 평균 득점을 구해서, 높은 순으로 막대 차트”</small>}</div>; })()}
       {sendError && <p className="agent-warn" role="alert">{sendError}</p>}
       {queue.length > 0 && <ol className="agent-queue" aria-label="대기 중인 요청">{queue.map((q,i)=><li key={i}><span>대기 {i+1}</span><p title={q}>{q}</p>
         <button type="button" aria-label={'대기 '+(i+1)+' 취소'} title="이 요청 취소" onClick={()=>setQueue(list=>list.filter((_,k)=>k !== i))}>×</button></li>)}</ol>}
-      <div className={'agent-input' + (expertSpec && analyzing && !target ? ' is-expert' : '')}>
-        <textarea ref={input} value={draft} rows={2} maxLength={8000} placeholder={busy ? '다음 요청 · Enter로 대기에 추가' : expertSpec && analyzing && !target ? expertSpec.name.split(' · ')[0] + '에게 요청 · Enter로 보내기' : analyzing && !target ? '분석할 내용 · Enter 또는 ⌘Enter로 보내기' : '질문 · Enter 또는 ⌘Enter로 보내기'}
+      <div className={'agent-input' + ((expertSpec || pipe) && analyzing && !target ? ' is-expert' : '')}>
+        <textarea ref={input} value={draft} rows={2} maxLength={8000} placeholder={busy ? '다음 요청 · Enter로 대기에 추가' : expertSpec && analyzing && !target ? expertSpec.name.split(' · ')[0] + '에게 요청 · Enter로 보내기' : pipe && analyzing && !target ? '차례로 할 일 · Enter로 보내기' : analyzing && !target ? '분석할 내용 · Enter 또는 ⌘Enter로 보내기' : '질문 · Enter 또는 ⌘Enter로 보내기'}
           onChange={event=>setDraft(event.target.value)}
           onKeyDown={event=>{ if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) send(event); }}/>
         {busy ? <button type="button" className="agent-send" onClick={stop} aria-label="답변 중단" title="중단"><Icon name="stop"/></button>

@@ -11,6 +11,7 @@ import { csvUploadOptions, registerCsvAnalysis, smallCsvTable } from './csv-impo
 import { maxBytes, maxLargeBytes } from './csv-policy.js';
 import { profileCsv } from './large-csv.server.mjs';
 
+const numeric = type => /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|FLOAT|DOUBLE|DECIMAL)/.test(String(type));
 export async function prepareRoundSource(request) {
   if (!request.body) throw Object.assign(Error('갱신할 파일을 선택해 주세요.'), { status: 400 });
   const options = csvUploadOptions(request.headers);
@@ -45,17 +46,19 @@ export async function prepareRoundSource(request) {
         const columns = new Map(after.columns.map(c => [c.name, c]));
         const required = new Set([...before.columns.map(c => c.name), ...keyColumns]);
         const missingColumns = [...required].filter(name => !columns.has(name));
-        const typeChanges = [];
+        const typeChanges = [], typeNotes = [];
         for (const oldColumn of before.columns) {
           const curr = columns.get(oldColumn.name);
-          if (curr && curr.type !== oldColumn.type) typeChanges.push({
+          // Whole numbers one month and decimals the next is the same kind of column, not a changed one.
+          if (curr && curr.type !== oldColumn.type && numeric(curr.type) && numeric(oldColumn.type)) typeNotes.push({ column: oldColumn.name, before: oldColumn.type, after: curr.type });
+          else if (curr && curr.type !== oldColumn.type) typeChanges.push({
             column: oldColumn.name, before: oldColumn.type, after: curr.type,
             beforeExample: oldColumn.example, afterExample: curr.example,
           });
         }
         const duplicateRows = after.duplicateRows;
         return { ok: !missingColumns.length && !typeChanges.length && !duplicateRows.length,
-          missingColumns, typeChanges, duplicateRows, keyColumns, blockedReason: '' };
+          missingColumns, typeChanges, typeNotes, duplicateRows, keyColumns, blockedReason: '' };
       },
       async persist(id) {
         const headers = new Headers({ 'x-csv-name': encodeURIComponent(options.name), 'content-length': String(size) });

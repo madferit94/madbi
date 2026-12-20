@@ -17,7 +17,7 @@ import PatternChart, {patternNames} from './PatternChart';
 import SaveChart from './SaveChart';
 import Icon from './Icon';
 import {CHART_TYPES, isDistributionChart, isExtendedChart, isSingleValueChart, MAX_BINS, MIN_BINS, numericChartColumns} from '../lib/chart-config.mjs';
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {Fragment, useEffect, useMemo, useRef, useState} from 'react';
 import {AgentMark, modelsFor, EFFORT_LABEL} from './AgentChat';
 import {AnomalyChart, CorrelationGrid, ForecastChart, ResultChart, WaterfallChart} from './AnalysisChart';
 import {formatContribution} from '../lib/contribution-format.mjs';
@@ -31,7 +31,9 @@ import {clearUndo, dropUndo, pushUndo, rememberSaved, savedSignature, signature,
 // reading of the real result. Specialists (Timestral) run only after the
 // user approves the proposed plan.
 const AGENT_NAMES = {codex:'Codex', claude:'Claude Code', antigravity:'Antigravity'};
-import { toUtf8Csv } from '../lib/csv-file.client';
+import { skippedNote, toUtf8Csv } from '../lib/csv-file.client';
+import PipelineFlow from './PipelineFlow';
+import DataPipeline from './DataPipeline';
 import { openWorkbook, sheetToCsvFile } from '../lib/xlsx-read.client';
 import { maxBytes, maxLargeBytes } from '../lib/csv-policy';
 const json = (url, init) => fetch(url,{cache:'no-store',...init}).then(async r=>{
@@ -111,7 +113,7 @@ function Table({result, csvHref, extra, tones, totals, display, formatNumber:own
         title={typeof v === 'string' && v.length > 18 ? v.slice(0, 600) : undefined}>
       {v === null ? <span className="null">NULL</span> : text}</td>; })}</tr>)}</tbody>
     {totals && <tfoot><tr>{totals.map((v,j)=><td key={j} className={v === null ? undefined : 'num'} style={sized(j)}>{v === null ? (j === 0 ? '합계' : '') : written(v, j)}</td>)}</tr></tfoot>}
-  </table><p className="result-foot"><small>{(result.rows.length > rows.length || result.truncated) ? `처음 ${rows.length}행만 표시 · 전체 ${result.truncated ? (result.total ? result.total.toLocaleString('ko-KR') + '행' : '1,000행 이상') : result.rows.length + '행'}` : `${result.rows.length}행`}{sort && result.truncated ? ` · 정렬은 화면에 받은 ${result.rows.length.toLocaleString('ko-KR')}행 기준(전체 정렬은 에이전트에게 요청)` : ''}{result.columns.length > 1 ? ' · 칸 경계를 끌어 너비 조절' : ''}</small>
+  </table><p className="result-foot"><small>{(result.rows.length > rows.length || result.truncated) ? `${result.sampled ? `고르게 뽑은 ${result.rows.length.toLocaleString('ko-KR')}행${result.spreadBy ? (result.spreadBy.group ? '(그룹마다 값이 작은 순)' : '(값이 작은 순)') : ''} 중 ` : ''}처음 ${rows.length}행만 표시 · 전체 ${result.truncated ? (result.total ? result.total.toLocaleString('ko-KR') + '행' : '1,000행 이상') : result.rows.length.toLocaleString('ko-KR') + '행'}` : `${result.rows.length}행`}{sort && result.truncated ? ` · 정렬은 화면에 받은 ${result.rows.length.toLocaleString('ko-KR')}행 기준(전체 정렬은 에이전트에게 요청)` : ''}{result.columns.length > 1 ? ' · 칸 경계를 끌어 너비 조절' : ''}</small>
     <span className="result-actions">{extra}{csvHref && <a className="small-link" download href={csvHref} title="이 셀을 다시 계산해 전체 결과(최대 30만 행)를 CSV로 저장합니다">결과 CSV로 저장</a>}</span></p></div>;
 }
 
@@ -680,7 +682,7 @@ function Tables({tables}) {
       // Adding an Excel workbook uses its first visible sheet, in workbook order.
       let sheetNote = '';
       if (/\.xlsx$/i.test(picked.name)) { const book = await openWorkbook(picked);
-        sheetNote = ` 표시 시트 ‘${book.sheets[0]}’를 썼습니다.${book.sheets.length > 1 ? ' 다른 시트는 시작 화면에서 고를 수 있습니다.' : ''}`;
+        sheetNote = ` 표시 시트 ‘${book.sheets[0]}’의 표를 썼습니다.${book.sheets.length > 1 ? ' 다른 시트는 시작 화면에서 고를 수 있습니다.' : ''}`;
         picked = await sheetToCsvFile(book, book.sheets[0], picked.name); }
       const file = await toUtf8Csv(picked);
       if (file.size > maxLargeBytes) throw Error('200MB 이하의 CSV를 넣어 주세요.');
@@ -694,7 +696,7 @@ function Tables({tables}) {
       let alias = base, n = 2;
       while (taken.has(alias) || alias === 't_table') alias = (base + '_' + n++).slice(0, 32);
       await loadRecent();
-      if (await change('attach', {alias, analysisId:id})) setMessage(`‘${file.name}’을(를) ${alias}로 붙였습니다. SQL에서 ${alias}로 JOIN하거나, 말로 “${alias}와 합쳐서…”라고 요청하세요.${sheetNote}`);
+      if (await change('attach', {alias, analysisId:id})) setMessage(`‘${file.name}’ 파일을 ${alias} 이름으로 붙였습니다. SQL에서 ${alias}로 JOIN하거나, 말로 “${alias}와 합쳐서…”라고 요청하세요.${sheetNote}${file.skippedLines ? ' ' + skippedNote(file).trim() : ''}`);
     } catch (failure) { setMessage(failure.message || '파일을 추가하지 못했습니다.'); }
     finally { setUploading(''); if (fileInput.current) fileInput.current.value = ''; }
   }
@@ -770,6 +772,10 @@ const TRUST = v => v?.passed === true ? ['yes', '참고할 만해요'] : v?.pass
 function CustomSpecialist({run, origin, analysisId, onUpdate, children = null}) {
   const r = run.specialistResult, simple = r.simple;
   const [code,setCode] = useState(null);
+  const [explaining,setExplaining] = useState(false), [explainError,setExplainError] = useState('');
+  const explain = async () => { setExplaining(true); setExplainError('');
+    try { onUpdate(await json(`/api/analyses/${analysisId}/ai-runs/${run.id}/specialist-explain`, {method:'POST'})); }
+    catch (e) { setExplainError(e.message || '설명을 쓰지 못했습니다.'); } finally { setExplaining(false); } };
   const check = r.validation
     ? <p className="custom-validation" data-ok={r.validation.passed === true ? 'yes' : r.validation.passed === false ? 'no' : 'unknown'}>
       {/* A specialist with several checks words its own heading (“검증 3개 중 2개 통과”); otherwise pass / below the bar. */}
@@ -780,7 +786,13 @@ function CustomSpecialist({run, origin, analysisId, onUpdate, children = null}) 
       <p><small>{Object.entries(r.inputs).map(([k,v])=>`${k}=${Array.isArray(v) ? (v.length ? v.join(',') : '전부') : v}`).join(' · ')}</small></p></details>;
   const figures = (from, to) => r.charts.slice(from, to).map((c,i)=><SpecialistFigure key={from + i} run={run} index={from + i} figure={c} analysisId={analysisId} onUpdate={onUpdate}/>);
   const cards = list => list.length > 0 && <div className="stats">{list.map((s,i)=><Stat key={i} strong={i === 0} label={s.label} value={s.value} note={s.note}/>)}</div>;
-  const answer = run.specialistAnswer && <div className="run-answer"><Answer text={run.specialistAnswer}/></div>;
+  // An explanation written for numbers that were recomputed since stays, marked; one click writes it for the numbers shown now.
+  const answer = <>{run.specialistAnswer && <div className={'run-answer' + (run.specialistAnswerStale ? ' is-stale' : '')}>
+      {run.specialistAnswerStale && <small>다시 계산해서 숫자가 바뀌었습니다. 아래 설명은 바뀌기 전 결과 기준입니다.</small>}<Answer text={run.specialistAnswer}/></div>}
+    {analysisId && onUpdate && (!run.specialistAnswer || run.specialistAnswerStale) && <p className="custom-explain">
+      <button type="button" className="small" disabled={explaining} onClick={explain}>{explaining ? '설명을 쓰는 중…' : run.specialistAnswer ? '설명 다시 쓰기' : 'AI 설명 받기'}</button>
+      {!run.specialistAnswer && !explaining && <small> 이 결과의 숫자를 에이전트가 쉬운 말로 풀어 씁니다.</small>}
+      {explainError && <small role="alert"> {explainError}</small>}</p>}</>;
   const tables = r.tables.slice(1).map((t,i)=><div key={i}><h4>{t.title}</h4><Table result={{columns:t.columns, rows:t.rows}}/></div>);
   const notes = <>{(r.assumptions.length > 0 || r.notes.length > 0) && <details className="custom-notes"><summary>가정과 주의할 점 · {r.assumptions.length + r.notes.length}개</summary>
       {r.assumptions.length > 0 && <><h4>가정</h4><ul>{r.assumptions.map((a,i)=><li key={i}>{a}</li>)}</ul></>}
@@ -1331,7 +1343,8 @@ function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove
   const customModels = useCustomModels();
   const recolor = useRecolor(analysisId, run, onUpdate);
   // Folding hides the body (chart, table, answer, code) and keeps the title row.
-  const [folded,setFolded] = useState(false);
+  // A middle step of a pipeline starts folded: its table is only there for the next step.
+  const [folded,setFolded] = useState(Boolean(run.pipeline && run.pipeline.step < run.pipeline.total && run.result));
   useEffect(()=>{ const all = e => setFolded(Boolean(e.detail?.folded)); window.addEventListener('madbi:fold-all', all); return ()=>window.removeEventListener('madbi:fold-all', all); },[]);
   const failed = run.outputs?.find(o=>!o.ok);
   // A click on the card (not on its buttons, fields or links) picks it for editing in the workbench below.
@@ -1360,7 +1373,7 @@ function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove
           onClick={()=>setFolded(f=>!f)}><Icon name={folded ? 'chevron-right' : 'chevron-down'}/></button></span></div>
     <p className="run-meta">{run.custom ? <><Icon name="layers" size={14}/> {run.specialistResult?.name?.split(' · ')[0] ?? '전문 에이전트'}</> : run.manual ? <><Icon name="pencil" size={14}/> 직접 작성</> : <><AgentMark id={run.agent} size={14}/> {AGENT_NAMES[run.agent]}</>}
       {run.result ? ` · 결과 ${run.result.truncated && run.result.total ? run.result.total.toLocaleString('ko-KR') : run.result.rows.length}${run.result.truncated && !run.result.total ? '+' : ''}행` : ''}{run.editedAt ? ' · 코드 수정됨' : ''}
-      {run.usesParams ? ' · 파라미터 사용' : ''}{run.usesCells ? ' · 앞 셀 참조' : ''}{run.recomputedAt ? ' · 다시 계산됨' : ''}</p>
+      {run.usesParams ? ' · 파라미터 사용' : ''}{run.pipeline ? ` · 파이프라인 ${run.pipeline.step}/${run.pipeline.total}` : ''}{run.usesCells ? ' · 앞 셀 참조' : ''}{run.recomputedAt ? ' · 다시 계산됨' : ''}{run.readsRaw === 'unasked' ? ' · 정리본이 아니라 원본을 읽음' : ''}</p>
     {run.wikiUsed?.length > 0 && <p className="wiki-used"><small>참고한 위키 · {run.wikiUsed.map((w,i)=>w.slug
       ? <button type="button" className="link" key={w.slug} onClick={()=>onOpenWiki?.(w.slug)}>{w.title}</button>
       : <span key={'ref' + i} title={`참고 볼트 ‘${w.vault ?? ''}’의 노트(읽기 전용)`}>{w.title} <i>({w.vault})</i>{' '}</span>)}</small></p>}
@@ -1385,6 +1398,8 @@ function RunCard({run, number, columns, analysisId, onUpdate, onOpenWiki, onMove
 }
 
 export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sourceName, tables}) {
+  const [pipeWindow,setPipeWindow] = useState(false);
+  useEffect(()=>{ const open = ()=>setPipeWindow(true); window.addEventListener('madbi:open-pipeline', open); return ()=>window.removeEventListener('madbi:open-pipeline', open); },[]);
   const [view,setView] = useState('notebook');
   const [family,setFamily] = useState(null);
   const [roundSettings,setRoundSettings] = useState(null);
@@ -1665,7 +1680,7 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
   // Dashboard: cells chosen by the user; until then every cell with a result or
   // code (a cell whose recompute failed stays, showing why, instead of vanishing).
   const chosen = runs.some(r=>r.onDashboard !== null && r.onDashboard !== undefined);
-  const board = new Set(runs.filter(r=>chosen ? r.onDashboard : (r.result || r.specialistResult || r.steps?.length)).map(r=>r.id));
+  const board = new Set(runs.filter(r=>chosen ? r.onDashboard : ((r.result || r.specialistResult || r.steps?.length) && !(r.pipeline && r.pipeline.step < r.pipeline.total))).map(r=>r.id));
   function toggleBoard(id) {
     const next = new Set(board); next.has(id) ? next.delete(id) : next.add(id);
     setRuns(r=>r.map(x=>({...x, onDashboard: next.has(x.id)})));
@@ -1816,12 +1831,24 @@ export default function AiAnalysis({analysisId, columns, onRuns, onOpenWiki, sou
       <button type="button" className="small" onClick={restore}>되돌리기</button>
       <button type="button" className="link" aria-label="알림 닫기" onClick={()=>setUndo(null)}>닫기</button></div>}
     {(runs.length > 0 || family?.rounds.length > 1) && tabs}
+    {pipeWindow && <DataPipeline analysisId={analysisId} onMade={run=>window.dispatchEvent(new CustomEvent('madbi:specialist-run',{detail:{run}}))} runs={runs} source={{name:sourceName || '원본 표', rows:runs.find(r=>r.rows != null)?.rows ?? null, columns:columns.length}}
+      extras={(tables?.list ?? []).map(t=>({alias:t.alias, name:tables.nameOf(t.analysisId)}))} onClose={()=>setPipeWindow(false)}
+      onOpen={id=>window.dispatchEvent(new CustomEvent('madbi:reveal-cell',{detail:{id}}))}/>}
     {!tutor && loaded && runs.length === 0 && !progress && <StarterCard examples={examples} onPick={toChat} onExplore={exploreAll}/>}
     {runs.map((run,i)=>run.kind === 'note' ? <NoteCard key={run.id} run={run} number={i+1} analysisId={analysisId} onUpdate={update}
-      first={i === 0} last={i === runs.length - 1} onMove={step=>move(i, step)} onDelete={()=>remove(run)}/> : <RunCard key={run.id} run={run} number={i+1} columns={columns} analysisId={analysisId} onUpdate={update} onOpenWiki={onOpenWiki}
+      first={i === 0} last={i === runs.length - 1} onMove={step=>move(i, step)} onDelete={()=>remove(run)}/> : <Fragment key={run.id}>
+      {run.pipeline && runs.findIndex(r=>r.pipeline?.id === run.pipeline.id) === i && (()=>{
+        const steps = runs.filter(r=>r.pipeline?.id === run.pipeline.id).sort((x,y)=>x.pipeline.step - y.pipeline.step);
+        // Step 1 starts from the cell it read (a cell the user chose, or the cleaning cell), else from the source.
+        const read = steps[0].pipeline.step === 1 ? Object.values(steps[0].cellRefs ?? {}) : [];
+        const from = read.length === 1 ? runs.findIndex(r=>r.id === read[0]) + 1 : 0, cell = from ? runs[from - 1] : null;
+        return <PipelineFlow steps={steps} numbers={Object.fromEntries(runs.map((r,k)=>[r.id, k + 1]))} sourceName={sourceName} sourceRows={steps[0].rows}
+          start={cell ? {number:from, title:cell.title, rows:cell.clean?.after ?? (cell.result ? (cell.result.truncated && cell.result.total ? cell.result.total : cell.result.rows.length) : null)} : null}
+          onOpen={id=>window.dispatchEvent(new CustomEvent('madbi:reveal-cell',{detail:{id}}))}/>; })()}
+      <RunCard run={run} number={i+1} columns={columns} analysisId={analysisId} onUpdate={update} onOpenWiki={onOpenWiki}
       first={i === 0} last={i === runs.length - 1} onMove={step=>move(i, step)} onDelete={()=>remove(run)} setting={prefs[run.agent]} origin={originOf(run, runs)}
       onMetric={metricFromCell} onBoard={board.has(run.id)} onToggleBoard={()=>toggleBoard(run.id)}
-      onSuggest={progress ? null : toChat} selected={selected === run.id} onSelect={id=>setSelected(s=>s === id ? s : id)}/>)}
+      onSuggest={progress ? null : toChat} selected={selected === run.id} onSelect={id=>setSelected(s=>s === id ? s : id)}/></Fragment>)}
     {progress && <div className="run-card is-running">
       <p className="run-caption">셀 {String(runs.length+1).padStart(2,'0')} · {progress.explore ? '자동 탐색' : (progress.question ?? question)}</p>
       <h2>{progress.plan?.title ?? (progress.explore ? '자동 탐색 중…' : '분석 중…')}</h2>

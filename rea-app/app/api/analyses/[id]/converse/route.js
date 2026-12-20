@@ -17,7 +17,7 @@ export async function POST(request, {params}) {
     const emit = event => { track(job, event); send(event); };
     emit.cancelled = () => job.cancelled;
     let failure = null;
-    try { await converse(id, {question: body.question, agent: body.agent, model: body.model, effort: body.effort, madeIds: body.madeIds, count: body.count, specialist: body.specialist,
+    try { await converse(id, {question: body.question, agent: body.agent, model: body.model, effort: body.effort, madeIds: body.madeIds, count: body.count, specialist: body.specialist, source: ['clean','raw'].includes(body.source) ? body.source : undefined, pipeline: body.pipeline === true,
       // the settings a specialist conversation has decided so far (the last turn asked for one more)
       pending: body.pending && typeof body.pending === 'object' ? {id: String(body.pending.id ?? ''), cell: typeof body.pending.cell === 'string' ? body.pending.cell : null, inputs: body.pending.inputs && typeof body.pending.inputs === 'object' ? body.pending.inputs : {}, ask: String(body.pending.ask ?? '').slice(0, 300), ready: body.pending.ready === true} : undefined,
       share: {sample: body.share?.sample !== false, wiki: body.share?.wiki !== false}}, emit); send({type:'done'}); }

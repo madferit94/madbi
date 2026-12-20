@@ -18,7 +18,7 @@ Numbers known ahead (optional, "known": columns such as the next opponent's stre
   A candidate "<method> + 미리 아는 정보" is the method's guess plus a straight-line correction of its past misses by these
   numbers. At every origin the line is fitted only on answers that lie before that origin, so it is judged like any
   other candidate and is used only when it wins. Without coming rows it is measured on the past but cannot be used."""
-from datetime import date
+from datetime import date, datetime
 import json
 import os
 import re
@@ -69,7 +69,7 @@ doc = json.load(sys.stdin)
 N = int(doc["horizon"])
 series = {k: [float(v) for v in vals] for k, vals in doc["series"].items()}
 labels = doc["labels"]
-assert 1 <= N <= 60 and 1 <= len(series) <= 6 and all(len(v) >= 16 and np.isfinite(v).all() for v in series.values())
+assert 1 <= N <= 60 and 1 <= len(series) <= 12 and all(len(v) >= 16 and np.isfinite(v).all() for v in series.values())
 
 # ---- numbers known ahead: one numeric matrix per subject for the past steps (X) and for the coming steps (XF)
 KCOLS, X, XF, KNOTE, K_ASKED = [], {}, {}, [], N
@@ -167,8 +167,11 @@ BASE = "mean"
 # the judgement uses. With short series 8 steps ahead leaves no such origins: the scoring horizon h is then shortened
 # until every subject has at least 3 of them. If even 1 step ahead does not, the choice and the judgement would share
 # answers: nothing is judged (판정 보류) and the plain mean is used.
+# Many long series (ten teams of 700 games) would mean thousands of origins and minutes of waiting: past about 1,500 origins in
+# all, every STRIDE-th origin is used instead (evenly spread, the same for every subject).
+STRIDE = max(1, -(-sum(max(0, len(v) - 19) for v in series.values()) // 1500))
 def plan_for(n, hh):
-    origins = list(range(12, n - hh + 1))
+    origins = list(range(12, n - hh + 1, STRIDE))
     if len(origins) < 8: return None
     judge = origins[len(origins) // 2:]
     return [t for t in origins if t + hh <= judge[0]], judge
@@ -301,6 +304,11 @@ def step_unit():
     every = [l for ls in labels.values() for l in ls]
     if all(re.fullmatch(r"(19|20)\d\d", l) for l in every): return "년", "한 해"
     if all(re.fullmatch(r"\d{4}-\d{2}", l) for l in every): return "개월", "한 달"
+    # Hourly readings: one hour apart, allowing a few missing hours (a meter that was off, rows left out for blanks).
+    if all(re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", l) for l in every):
+        try: hours = [(b - a).total_seconds() / 3600 for ls in labels.values() for a, b in zip(*(lambda d: (d, d[1:]))([datetime.fromisoformat(l[:19].replace(" ", "T")) for l in ls]))]
+        except ValueError: hours = []
+        if hours and sum(h == 1 for h in hours) >= .95 * len(hours) and all(h > 0 for h in hours): return "시간", "한 시간"
     if all(re.match(r"\d{4}-\d{2}-\d{2}(?:$|[T ])", l) for l in every):
         try: gaps = [(b - a).days for ls in labels.values() for a, b in zip(*(lambda d: (d, d[1:]))([date.fromisoformat(l[:10]) for l in ls]))]
         except ValueError: gaps = []
@@ -347,7 +355,7 @@ if len(names) == 2:
     a, b = names
     truth, said = look[a]["actual"] - look[b]["actual"], look[a][used] - look[b][used]
     if truth != 0:
-        stats.append({"label": f"직전 {look[a]['steps']}회를 미리 예측했다면", "value": "누가 높을지 맞힘" if np.sign(truth) == np.sign(said) else "누가 높을지 반대로 예측",
+        stats.append({"label": f"직전 {look[a]['steps']}{UNIT} 구간을 미리 예측했다면", "value": "누가 높을지 맞힘" if np.sign(truth) == np.sign(said) else "누가 높을지 반대로 예측",
                       "note": " / ".join(f"{n} 실제 {r1(look[n]['actual']):g} · 예측 {r1(look[n][used]):g}" for n in names)})
 
 ranking = {"title": "방법 순위 · 지난 기록으로 시험", "columns": ["방법", "시험에서 평균 틀린 정도", "고를 때 평균 틀린 정도", "비고"],
@@ -356,7 +364,7 @@ ranking = {"title": "방법 순위 · 지난 기록으로 시험", "columns": ["
 table_future = {"title": f"다음 {N}{UNIT} 예상", "columns": ["회차", *[c for n in names for c in (f"{n} 예상", f"{n} 낮으면", f"{n} 높으면")]],
                 "rows": [[f"{i + 1}{UNIT} 뒤", *[v for n in names for v in (r2(future[n]["p50"][i]), r2(future[n]["p10"][i]), r2(future[n]["p90"][i]))]] for i in range(N)]}
 table_look = {"title": "지난 구간을 미리 예상했다면 (합계)", "columns": ["대상", "구간", "실제 합계", "전체 평균으로", "최근 5회 평균으로", "Timestral로", f"쓴 방법({label(used)})으로"],
-              "rows": [[n, f"{look[n]['from']}부터 {look[n]['steps']}회", r1(look[n]["actual"]), r1(look[n]["mean"]), r1(look[n]["recent5"]), r1(look[n]["timestral"]), r1(look[n][used])] for n in names]}
+              "rows": [[n, f"{look[n]['from']}부터 {look[n]['steps']}{UNIT}", r1(look[n]["actual"]), r1(look[n]["mean"]), r1(look[n]["recent5"]), r1(look[n]["timestral"]), r1(look[n][used])] for n in names]}
 
 # Picture: the season so far, added up — the last stretch that really happened and the next N expected, each from 0.
 # The expected total's range comes from drawing past errors of the method in use (each step independently, 4,000 draws),
@@ -434,16 +442,17 @@ output = {
                     "baseline": f"단순 평균은 {r2(score_judge[BASE]):g}만큼 틀림 · {len(judge_keys)}번 중 {wins}번 더 나음 · 10% 이상 덜 틀리고 절반 이상 이겨야 통과" if chosen != BASE else "가장 단순한 기준이 가장 잘 맞았음",
                     "passed": passed}),
     "assumptions": [f"대상 {len(names)}개 · " + ", ".join(f"{n} {len(series[n])}회" for n in names) + "를 순서대로 읽음",
-                    f"후보 {len(METHODS)}개를 {h}회 앞 맞히기로 채점 · " + ("고르는 시점과 판정하는 시점을 나눌 수 없어 판정 보류" if HELD else "고르는 시점과 판정하는 시점을 나눔(정답이 겹치지 않음)")
-                    + (f" · 자료가 짧아 채점 길이를 {min(N, 8)}회에서 {h}회로 줄임" if h < min(N, 8) and not HELD else ""),
+                    f"후보 {len(METHODS)}개를 {h}{UNIT} 앞 맞히기로 채점 · " + ("고르는 시점과 판정하는 시점을 나눌 수 없어 판정 보류" if HELD else "고르는 시점과 판정하는 시점을 나눔(정답이 겹치지 않음)")
+                    + (f" · 기록이 많아 {STRIDE}{UNIT}마다 한 번씩 시험" if STRIDE > 1 else "")
+                    + (f" · 자료가 짧아 채점 길이를 {min(N, 8)}{UNIT} 앞에서 {h}{UNIT} 앞까지로 줄임" if h < min(N, 8) and not HELD else ""),
                     f"예상 범위는 같은 방법이 지난 기록에서 1{UNIT} 앞, 2{UNIT} 앞 … 을 실제로 틀린 폭(열 번 중 여덟 번) · 먼 쪽이 가까운 쪽보다 좁아지지 않게 맞춤" + (f" · {h}{UNIT}보다 먼 쪽은 {h}{UNIT}째 폭을 그대로 씀" if N > h else ""),
-                    f"과거 오차의 치우침(한 회 평균 {bias:+.2f})은 합계의 범위에 넣지 않음: {'+면 실제가 예측보다 높았다는 뜻'}",
+                    f"과거 오차의 치우침({EACH} 평균 {bias:+.2f})은 합계의 범위에 넣지 않음: {'+면 실제가 예측보다 높았다는 뜻'}",
                     "회차 사이의 쉬는 기간, 규정·조직·환경의 변화는 반영하지 않음",
                     "Timestral은 사전학습 모델을 그대로 씀(이 자료로 다시 학습하지 않음)"] +
-                   (["MadTime은 직접 설계·학습한 MadDL 실험 모델 · 이 자료로 다시 학습하지 않음 · 8회보다 멀리는 자기 예측을 이어 붙여 예측"] if "madtime" in METHODS else []),
+                   ([f"MadTime은 직접 설계·학습한 MadDL 실험 모델 · 이 자료로 다시 학습하지 않음 · 8{UNIT}보다 멀리는 자기 예측을 이어 붙여 예측"] if "madtime" in METHODS else []),
     "notes": ([f"미리 아는 정보: {', '.join(KCOLS)} · 각 시점에서 그보다 앞선 기록의 빗나간 정도만으로 직선을 맞춤 · 빈 값은 평소 값으로 봄"] if KCOLS else []) + KNOTE[:2] +
-             ([f"앞으로의 행이 {N}개라 {K_ASKED}회 대신 {N}회 앞까지 예상했습니다."] if KCOLS and N < K_ASKED else []) +
-             ([f"채점은 {h}회 앞까지만 했습니다. {N}회 합계가 얼마나 맞는지는 따로 검증하지 않았습니다."] if far else []) +
+             ([f"앞으로의 행이 {N}개라 {K_ASKED}{UNIT} 대신 {N}{UNIT} 앞까지 예상했습니다."] if KCOLS and N < K_ASKED else []) +
+             ([f"채점은 {h}{UNIT} 앞까지만 했습니다. {N}{UNIT} 합계가 얼마나 맞는지는 따로 검증하지 않았습니다."] if far else []) +
              ([f"검증 미달: 고른 {label(chosen)}이(가) 전체 평균보다 충분히 낫지 않아 전체 평균으로 예측했습니다."] if passed is False else []) +
              ([f"순서나 값이 비어 제외한 행 {doc.get('skipped')}개"] if doc.get("skipped") else []) +
              ([f"MadTime(MadDL · 실험) 포함 · 학습 {MT_CFG.get('train_minutes')}분 · {MT_CFG.get('exported')} 내보냄"] if "madtime" in METHODS else ([MT_NOTE] if MT_NOTE else [])) +

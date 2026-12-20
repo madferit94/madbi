@@ -5,6 +5,16 @@ export function chartNumber(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+// Exact value and blank counts per group of a long result whose chart rows were picked by value (spreadBy, see the
+// engine's spreadSorted), when they were picked for this very chart: Map group (null: no grouping) → {rows, blanks, values}.
+// null when they were picked for another column or grouping: small groups keep more than their share of rows, so
+// rows picked per group are not a fair sample of the whole.
+export function spreadCounts(result, chart) {
+  const s = result?.spreadBy, group = chart?.type === 'box' && chart.x ? chart.x : null;
+  if (!s || !Array.isArray(s.groups) || s.value !== chart?.y?.[0] || (s.group ?? null) !== group) return null;
+  return new Map(s.groups.map(([key, rows, blanks]) => [group ? key : null, { rows, blanks, values: rows - blanks }]));
+}
+
 // Linear interpolation between observations at (n - 1) * q, as in pandas.
 function quantile(sorted, q) {
   const index = (sorted.length - 1) * q, at = Math.floor(index), fraction = index - at;

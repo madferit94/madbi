@@ -78,10 +78,12 @@ function CellRail({source, cells, runs, onResize, tables}) {
   const rename = (id, text, old) => { setEditing(null); const title = text.replace(/\s+/g, ' ').trim(); if (title && title !== old) window.dispatchEvent(new CustomEvent('madbi:rename-cell',{detail:{id, title}})); };
   return <nav className="side" aria-label="원본과 셀 목록">
     <h2>원본</h2>
-    {!source ? <p className="empty">CSV를 올리거나 예시 데이터를 고르면 원본이 여기에 표시됩니다.</p> : <div className="source-card">
+    {!source ? <p className="empty">CSV를 올리거나 예시 데이터를 고르면 원본이 여기에 표시됩니다.</p> : <div className="source-card is-link" role="button" tabIndex={0} title="누르면 이 데이터의 파이프라인(원본에서 각 셀까지 어떻게 이어지는지)을 그림으로 봅니다"
+      onClick={()=>window.dispatchEvent(new CustomEvent('madbi:open-pipeline'))} onKeyDown={e=>{ if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); window.dispatchEvent(new CustomEvent('madbi:open-pipeline')); } }}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
       <strong title={source.name}>{source.name}</strong>
       <span>{(source.large?.rows ?? source.rows.length).toLocaleString('ko-KR')}행 · 열 {source.columns.length}개 ({source.columns.slice(0,3).join(', ')}{source.columns.length>3 ? ' …' : ''})</span>
+      <em>데이터 파이프라인 보기 ›</em>
     </div>}
     {source && tables.list.length > 0 && <ul className="rail-extras" aria-label="추가 표">{tables.list.map(t=><li key={t.alias} title={tables.nameOf(t.analysisId)}><code>{t.alias}</code><span>{tables.nameOf(t.analysisId)}</span>
       <button type="button" className="cell-remove extra-remove" aria-label={t.alias + ' 추가 표 빼기'} title="이 분석에서 추가 표 빼기 (원본 파일은 지우지 않음)"

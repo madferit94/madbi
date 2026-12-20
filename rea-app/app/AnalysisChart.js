@@ -72,7 +72,12 @@ function CartesianChart({result: input, chart: spec, onColor = null}) {
   const blank = v => v === null || v === undefined || v === '';
   const N = v => blank(v) ? NaN : Number(v);
   // Lines keep rows where every series is empty (a stretch nobody observed shows as a gap, not as a shorter chart).
-  const kept = result.rows.slice(0, 200), anyValue = r => ys.some(i => Number.isFinite(N(r[i])));
+  // Bars draw the first 200 rows. Points and lines come from the whole result: up to 1,000, evenly spaced through the rows
+  // beyond that (the first rows of a result in date order may be only its first weeks). A line with a series is drawn
+  // from its rows per x after the pivot, so the same holds for it.
+  const cloud = chart.type === 'scatter' || chart.type === 'line' || chart.type === 'area', cap = cloud ? 1000 : 200, thinned = cloud && result.rows.length > cap;
+  const kept = thinned ? Array.from({ length: cap }, (_, i) => result.rows[Math.floor(i * result.rows.length / cap)]) : result.rows.slice(0, cap),
+    anyValue = r => ys.some(i => Number.isFinite(N(r[i])));
   const rows = (spec.type === 'line' || spec.type === 'area') && kept.some(anyValue) ? kept : kept.filter(anyValue);
   if (!rows.length) return null;
   const stacked = chart.type === 'stacked';
@@ -114,10 +119,12 @@ function CartesianChart({result: input, chart: spec, onColor = null}) {
   const band = (W - L - R) / rows.length;
   let x = i => L + band * (i + .5);
   const xsFinite = scatter ? xsNum.filter(Number.isFinite) : [];
+  let xTicks = null;
   if (scatter && xsFinite.length && xsFinite.length >= xsNum.filter((v, i) => !blank(rows[i][xi])).length) {
     // Rows without an x are left out (x(i) is NaN, so they draw no point and join no line).
-    const xt = niceTicks(Math.min(...xsFinite), Math.max(...xsFinite));
-    x = i => L + (W - L - R) * ((xsNum[i] - xt[0]) / (xt.at(-1) - xt[0]));
+    const xt = niceTicks(Math.min(...xsFinite), Math.max(...xsFinite)), at = v => L + (W - L - R) * ((v - xt[0]) / (xt.at(-1) - xt[0]));
+    x = i => at(xsNum[i]);
+    xTicks = xt.map(t => [at(t), t]);   // the x axis is a number line: its values are written under it
   }
   const labels = rows.map(r => r[xi]);
   const legend = ys.length > 1 || y2s.length > 0 || chart.type !== 'bar';
@@ -151,7 +158,7 @@ function CartesianChart({result: input, chart: spec, onColor = null}) {
   const lineFor = (col, yScale) => drawRows.map((r, i) => { const v = yScale(Number(r[col])); return blank(rows[i][col]) || !Number.isFinite(v) ? null : [x(i), v]; });
   const pathOf = points => points.map((p, i) => p ? (i && points[i - 1] ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1) : '').filter(Boolean).join(' ');
   return <figure className="chart-card">
-    <div className="chart-plot"><Frame ticks={ticks} y={y} x={x} labels={scatter ? [] : labels} caption={`${chart.x}별 ${chart.y.join(', ')}`} right={right} onMove={move} onLeave={()=>setHover(null)}>
+    <div className="chart-plot"><Frame ticks={ticks} y={y} x={x} labels={scatter ? [] : labels} xTicks={xTicks} caption={`${chart.x}별 ${chart.y.join(', ')}`} right={right} onMove={move} onLeave={()=>setHover(null)}>
       {at !== null && !scatter && <line x1={x(at)} x2={x(at)} y1={T} y2={H - B} strokeWidth="1" strokeDasharray="3 3" style={{stroke: 'var(--muted)'}} pointerEvents="none"/>}
       {stacked && drawRows.map((r, i) => { let up = 0, down = 0;
         return ys.map((col, s) => { const v = Number(r[col]); if (!Number.isFinite(v) || v === 0) return null;
@@ -199,7 +206,7 @@ function CartesianChart({result: input, chart: spec, onColor = null}) {
       {scatter && chart.connect && ys.map((col, s) => { const pts = drawRows.map((r, i) => blank(rows[i][col]) || !Number.isFinite(x(i)) || !Number.isFinite(Number(r[col])) ? null : `${x(i)},${y(Number(r[col]))}`).filter(Boolean);
         return pts.length > 1 && <polyline key={'link' + s} points={pts.join(' ')} fill="none" strokeWidth="1.6" strokeLinejoin="round" style={{stroke: ink(s), opacity: .75}} pointerEvents="none"/>; })}
       {scatter && ys.map((col, s) => drawRows.map((r, i) => Number.isFinite(x(i)) && !blank(rows[i][col]) && Number.isFinite(Number(r[col])) &&
-        <circle key={s + '-' + i} cx={x(i)} cy={y(Number(r[col]))} r={chart.connect ? 2.6 : 3.6} style={{fill: ink(s), opacity: .8}}/>))}
+        <circle key={s + '-' + i} cx={x(i)} cy={y(Number(r[col]))} r={chart.connect || rows.length > 300 ? 2.6 : 3.6} style={{fill: ink(s), opacity: rows.length > 300 ? .55 : .8}}/>))}
       {at !== null && !stacked && ys.map((col, s) => { const v = N(rows[at][col]); return Number.isFinite(v) &&
         <circle key={'h' + s} cx={chart.type === 'bar' ? L + band * at + band * .14 + Math.max(2, band * .72 / ys.length) * (s + .5) : x(at)} cy={y(v)} r="5.5" strokeWidth="2"
           style={{fill: ink(s), stroke: 'var(--surface)'}} pointerEvents="none"/>; })}
@@ -219,7 +226,7 @@ function CartesianChart({result: input, chart: spec, onColor = null}) {
         return onColor ? <LegendPick key={name} name={name} open={pick === name} own={Boolean(spec.colors?.[name])} onOpen={()=>setPick(pick === name ? null : name)} onClose={()=>setPick(null)} onColor={onColor}>{mark}{plainName(name)} (오른쪽 축)</LegendPick>
           : <span key={name}>{mark}{plainName(name)} (오른쪽 축)</span>; })}
       {bands.filter(b => b.label).map((b, k) => <span key={'band' + k}><i style={{background: ink(b.s), opacity: .3}}/>{b.label}</span>)}
-      <small>{zoom ? `세로축 ${fmt(ticks[0])}부터 · ` : ''}{legend ? '' : `${plainName(yNames[0])} · `}{plainName(chart.x)} · {rows.length}개{result.rows.length > rows.length ? ` (처음 ${rows.length}개)` : ''}{input.truncated ? ` · 결과 ${input.total ? input.total.toLocaleString('ko-KR') + '행' : '1,000행 이상'} 중 앞부분만 그림 — 차트용으로 집계해 달라고 요청하세요` : ''}</small></figcaption>
+      <small>{zoom ? `세로축 ${fmt(ticks[0])}부터 · ` : ''}{legend ? '' : `${plainName(yNames[0])} · `}{plainName(chart.x)} · {rows.length}개{result.rows.length > rows.length ? ` (${thinned ? '고르게 뽑은' : '처음'} ${rows.length}개)` : ''}{input.truncated ? ` · 결과 ${input.total ? input.total.toLocaleString('ko-KR') + '행' : '1,000행 이상'} 중 ${input.sampled ? `고르게 뽑은 ${input.rows.length.toLocaleString('ko-KR')}행으로 그림` : '앞부분만 그림 — 차트용으로 집계해 달라고 요청하세요'}` : ''}</small></figcaption>
   </figure>;
 }
 

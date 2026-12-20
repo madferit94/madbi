@@ -1,7 +1,7 @@
 import { parse } from 'csv-parse/sync';
 import { createHash } from 'node:crypto';
 import { connection } from './analyses.js';
-import { csvOptions, maxBytes, maxRows, maxColumns, maxCells, maxLargeBytes } from './csv-policy.js';
+import { csvOptions, maxBytes, maxRows, maxColumns, maxCells, maxLargeBytes, tableColumnNames } from './csv-policy.js';
 import { receiveLargeCsv } from './large-csv.server.mjs';
 
 function fail(message, status) {
@@ -48,7 +48,7 @@ export function smallCsvTable(bytes) {
       },
     });
     if (!columns) throw Object.assign(Error('헤더가 없습니다.'), { status: 422 });
-    return { columns, rows };
+    return { columns: tableColumnNames(columns), rows };
   } catch (error) {
     if (error instanceof RangeError) return null;
     if (error.status) throw error;

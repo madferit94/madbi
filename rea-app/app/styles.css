@@ -69,7 +69,8 @@
 
 /* ── Base ─────────────────────────────────────────────────────────────── */
 * { box-sizing: border-box }
-body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 var(--font); -webkit-font-smoothing: antialiased }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 var(--font); -webkit-font-smoothing: antialiased;
+  word-break: keep-all; overflow-wrap: break-word }   /* Korean lines break between words, not inside one ("예|측"); a word too long for its box still breaks */
 main { max-width: 1080px; margin: 8vh auto; padding: 0 24px; display: grid; grid-template-columns: 210px minmax(0,1fr); gap: 24px; align-items: start }
 nav, section { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px }
 section { min-height: 360px; overflow-wrap: anywhere }
@@ -808,6 +809,9 @@ table, .stat b, .dash-kpis b, .chart-tip em, .run-caption, .context-meter, .home
 .local-mark::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); transform: translateY(-1px) }
 .specialist-card li:not(.local-mark) { padding-left: 15px; position: relative }
 .specialist-card li:not(.local-mark)::before { content: ''; position: absolute; left: 2px; top: .62em; width: 4px; height: 4px; border-radius: 50%; background: var(--faint) }
+/* A donut's legend inside a specialist card is a legend, not a list of notes: no dot, its own spacing. */
+.specialist-card .donut-legend li { padding: 8px; margin: 0 }
+.specialist-card .donut-legend li::before { content: none }
 /* The floating request box is one line until used, so it covers less of the chart behind it. */
 .ai-composer.is-compact { padding-top: 8px; padding-bottom: 8px }
 .ai-composer.is-compact textarea { min-height: 24px; height: 24px; resize: none; overflow: hidden }
@@ -1258,6 +1262,7 @@ body.hide-source .large-source, body.hide-source .analysis-toolbar ~ .grid, body
 .agent-expert.is-on { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-soft) }
 .agent-expert.is-on label > span { color: var(--accent); font-weight: 600 }
 .agent-expert small { flex-basis: 100% }
+.agent-pipe input { margin: 0 } .chat-plan-kind { display: block; margin: 0 0 4px; font-size: 12px; color: var(--accent); font-weight: 600 }
 .agent-input.is-expert textarea { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) }
 
 /* Range whiskers over bars (a forecast's 80% range). */
@@ -1377,3 +1382,61 @@ body.not-notebook .large-source, body.not-notebook .large-source ~ :not([role=al
 .chat-run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 8px }
 .chat-run-actions button { margin: 0 }
 .dash-kpis.is-custom.is-simple { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)) } .dash-kpis.is-simple b { white-space: nowrap }
+/* Pipeline picture: boxes joined by arrows */
+.pipe-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); padding: 14px 16px; margin: 0 0 18px }
+.pipe-card > header, .pipe-dialog > header { display: flex; align-items: baseline; gap: 10px; margin: 0 0 12px }
+.pipe-card > header b, .pipe-dialog > header b { color: var(--accent); font-size: 13px; flex: none }
+.pipe-card > header span, .pipe-dialog > header span { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pipe-dialog > header span { white-space: normal }
+.pipe-flow { list-style: none; display: flex; align-items: stretch; gap: 34px; margin: 0; padding: 2px 2px 6px; overflow-x: auto }
+.pipe-node { position: relative; flex: 1 1 0; min-width: 150px; max-width: 300px; display: flex }
+.pipe-node + .pipe-node::before { content: ''; position: absolute; left: -29px; top: 50%; width: 22px; height: 2px; background: var(--accent-line) }
+.pipe-node + .pipe-node::after { content: ''; position: absolute; left: -13px; top: calc(50% - 5px); border: 5px solid transparent; border-left: 7px solid var(--accent-line) }
+.pipe-node > button, .pipe-node.is-source { flex: 1; display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; min-width: 0 }
+.pipe-node > button { cursor: pointer } .pipe-node > button:hover { border-color: var(--accent-line) }
+.pipe-node.is-source { background: transparent; border-style: dashed }
+.pipe-node.is-last > button { border-color: var(--accent-line); box-shadow: inset 0 0 0 1px var(--accent-line) }
+.pipe-node.is-failed > button { border-color: var(--danger) }
+.pipe-node small { font-size: 11px; color: var(--muted) } .pipe-node b { font-size: 13px; line-height: 1.35; overflow-wrap: anywhere }
+.pipe-node span { font-size: 12px; color: var(--accent); font-weight: 600; margin-top: auto }
+.pipe-node em, .pipe-node i { font-style: normal; font-size: 12px; color: var(--muted); line-height: 1.45 }
+.pipe-missing { display: block; margin-top: 8px; font-size: 12px; color: var(--muted) }
+.pipe-dialog { width: min(1100px, 94vw); max-height: 88vh; padding: 22px 24px }
+.pipe-flow.is-big { gap: 40px; padding-bottom: 10px } .pipe-flow.is-big .pipe-node { min-width: 200px; max-width: none }
+.pipe-flow.is-big .pipe-node + .pipe-node::before { left: -34px; width: 26px } .pipe-flow.is-big .pipe-node + .pipe-node::after { left: -14px }
+/* Data pipeline window (opened from the source card) */
+.source-card.is-link { cursor: pointer } .source-card.is-link:hover { border-color: var(--accent-line) }
+.source-card em { grid-column: 2; font-style: normal; font-size: 12px; color: var(--accent); font-weight: 600; margin-top: 4px }
+.data-pipe { width: min(1240px, 95vw); max-height: 90vh; padding: 22px 24px }
+.data-pipe > header { display: flex; align-items: baseline; gap: 12px; margin: 0 0 16px }
+.data-pipe > header b { font-size: 16px; flex: none } .data-pipe > header span { flex: 1; min-width: 0; font-size: 13px; color: var(--muted) }
+.data-pipe-scroll { overflow: auto; max-height: 68vh; padding: 6px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px }
+.data-pipe-canvas { position: relative; margin: 14px }
+.data-pipe-canvas svg { position: absolute; inset: 0; overflow: visible } .data-pipe-canvas path { fill: none; stroke: var(--accent-line); stroke-width: 1.6 } .data-pipe-canvas polygon { fill: var(--accent-line) }
+.data-pipe-node { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; gap: 3px; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; padding: 9px 12px; overflow: hidden }
+button.data-pipe-node { cursor: pointer } button.data-pipe-node:hover { border-color: var(--accent-line) }
+.data-pipe-node.is-source { border-style: dashed; background: var(--accent-soft) }
+.data-pipe-node.is-end { border-color: var(--accent-line); box-shadow: inset 0 0 0 1px var(--accent-line) } .data-pipe-node.is-failed { border-color: var(--danger) }
+.data-pipe-node small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none }
+.data-pipe-node b { font-size: 13px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+.data-pipe-node span { font-size: 12px; color: var(--accent); font-weight: 600; margin-top: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+/* Data pipeline window: checks, cleaning form, and the lines drawing themselves in */
+.data-pipe-node i { font-style: normal; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none }
+.data-pipe-node i.is-ok { color: var(--ok) } .data-pipe-node i.is-warn { color: var(--warn) }
+.data-pipe-node span { margin-top: auto } .data-pipe-node.is-clean { background: var(--accent-soft) }
+.data-pipe-clean { display: grid; gap: 7px; margin: 0 0 14px; padding: 14px 16px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--surface) }
+.data-pipe-clean b { font-size: 14px } .data-pipe-clean small { font-size: 12.5px; color: var(--muted) } .data-pipe-clean label { font-size: 13.5px; display: flex; gap: 8px; align-items: center }
+.data-pipe-clean em { font-style: normal; color: var(--muted); font-size: 12.5px } .data-pipe-clean > span { display: flex; gap: 8px; margin-top: 4px; align-items: center } .data-pipe-clean input { margin: 0 }
+@keyframes pipe-node-in { from { opacity: 0; transform: translateX(-14px) } to { opacity: 1; transform: none } }
+@keyframes pipe-line-in { from { stroke-dashoffset: 1 } to { stroke-dashoffset: 0 } }
+@keyframes pipe-head-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes pipe-run { from { stroke-dashoffset: 1.2 } to { stroke-dashoffset: 0 } }
+.data-pipe-node { animation: pipe-node-in .38s ease-out both; animation-delay: var(--at, 0ms) }
+.data-pipe-canvas path.pipe-line { stroke-dasharray: 1; animation: pipe-line-in .42s ease-in-out both; animation-delay: var(--at, 0ms) }
+.data-pipe-canvas polygon { animation: pipe-head-in .15s linear both; animation-delay: calc(var(--at, 0ms) + 380ms) }
+/* after the lines are drawn, a short bright dash keeps travelling along each one: the direction the data moves */
+.data-pipe-canvas path.pipe-run { stroke: var(--accent); stroke-width: 2.6; stroke-linecap: round; stroke-dasharray: .1 1.1; opacity: 0; animation: pipe-run 2.4s linear infinite, pipe-head-in .3s linear forwards; animation-delay: calc(var(--at, 0ms) + 600ms) }
+@media (prefers-reduced-motion: reduce) { .data-pipe-node, .data-pipe-canvas path.pipe-line, .data-pipe-canvas polygon { animation: none } .data-pipe-canvas path.pipe-run { display: none } }
+
+/* custom specialist: ask the agent to explain the numbers (again) */
+.custom-explain { margin: 8px 0 12px } .custom-explain small { color: var(--muted) } .custom-explain small[role=alert] { color: var(--danger) }

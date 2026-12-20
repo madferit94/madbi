@@ -33,13 +33,13 @@ function proposal(a) {
       if (!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(k)) continue;
       if (typeof v === 'number' && Number.isFinite(v)) inputs[k] = v;
       else if (typeof v === 'string' && v.length <= 200) inputs[k] = v;
-      else if (Array.isArray(v) && v.length <= 40 && v.every(x => typeof x === 'string' && x.length <= 200)) inputs[k] = [...v];
+      else if (Array.isArray(v) && v.length <= 200 && v.every(x => typeof x === 'string' && x.length <= 200)) inputs[k] = [...v];      // a column list: as many as a run takes
     }
     out.inputs = inputs;
   }
   if (Array.isArray(a.missing) && a.missing.length <= 40 && a.missing.every(m => typeof m === 'string' && m.length <= 40)) out.missing = [...a.missing];
   if (typeof a.ask === 'string' && a.ask.length <= 300) out.ask = a.ask;
-  if (Array.isArray(a.shown)) out.shown = a.shown.filter(s => s && typeof s.label === 'string' && s.label.length <= 80 && typeof s.value === 'string' && s.value.length <= 400).slice(0, 30).map(s => ({ label: s.label, value: s.value, ...(s.byDefault === true ? { byDefault: true } : {}) }));
+  if (Array.isArray(a.shown)) out.shown = a.shown.filter(s => s && typeof s.label === 'string' && s.label.length <= 80 && typeof s.value === 'string' && s.value.length <= 8000).slice(0, 30).map(s => ({ label: s.label, value: s.value, ...(s.byDefault === true ? { byDefault: true } : {}) }));
   if (a.ran === true) out.ran = true;
   return out;
 }

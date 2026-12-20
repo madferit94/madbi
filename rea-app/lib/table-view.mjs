@@ -87,7 +87,7 @@ export function applyTableView(result, view) {
   for (const c of view.calcs ?? []) {
     const index = new Map(columns.map((name, i) => [name, i]));
     const missing = [c.left, c.right].filter(o => o.column !== undefined && !index.has(o.column)).map(o => o.column);
-    if (missing.length || index.has(c.name)) { notes.push(`계산 열 ‘${c.name}’: ${missing.length ? '열 ' + missing.join(', ') + '이(가) 결과에 없습니다' : '같은 이름의 열이 이미 있습니다'}.`); continue; }
+    if (missing.length || index.has(c.name)) { notes.push(`계산 열 ‘${c.name}’: ${missing.length ? '결과에 없는 열(' + missing.join(', ') + ')을 씁니다' : '같은 이름의 열이 이미 있습니다'}.`); continue; }
     rows = rows.map(r => [...r, calcValue(c, r, index)]);
     columns.push(c.name);
   }
@@ -95,7 +95,7 @@ export function applyTableView(result, view) {
   if (p) {
     const index = new Map(columns.map((name, i) => [name, i]));
     const missing = [...p.rows, p.column, p.value].filter(name => name && !index.has(name));
-    if (missing.length) notes.push(`피벗: 열 ${missing.join(', ')}이(가) 결과에 없어 원래 표를 표시합니다.`);
+    if (missing.length) notes.push(`피벗: 결과에 없는 열(${missing.join(', ')})이 있어 원래 표를 표시합니다.`);
     else {
       const across = [], seen = new Set(), groups = new Map();
       for (const r of rows) {
@@ -131,11 +131,11 @@ export function applyTableView(result, view) {
   let tones = null;
   for (const f of view.formats ?? []) {
     const targets = f.column === '*' ? columns.map((_, i) => i).filter(i => f.kind === 'rule' || numeric[i]) : [columns.indexOf(f.column)];
-    if (targets[0] === -1 || !targets.length) { notes.push(`서식: 열 ‘${f.column}’이(가) 지금 표에 없습니다.`); continue; }
+    if (targets[0] === -1 || !targets.length) { notes.push(`서식: ‘${f.column}’ 열이 지금 표에 없습니다.`); continue; }
     tones ??= rows.map(() => columns.map(() => null));
     for (const i of targets) {
       if (f.kind === 'scale') {
-        if (!numeric[i]) { if (f.column !== '*') notes.push(`서식: ‘${columns[i]}’은(는) 숫자 열이 아니라 색 단계를 쓸 수 없습니다.`); continue; }
+        if (!numeric[i]) { if (f.column !== '*') notes.push(`서식: ‘${columns[i]}’ 열은 숫자 열이 아니라 색 단계를 쓸 수 없습니다.`); continue; }
         const values = rows.map(r => r[i]).filter(number), min = Math.min(...values), max = Math.max(...values);
         rows.forEach((r, at) => { if (number(r[i])) tones[at][i] = {scale: max === min ? 0.5 : (r[i] - min) / (max - min)}; });
       } else rows.forEach((r, at) => {

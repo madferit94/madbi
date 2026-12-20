@@ -2,7 +2,7 @@
 
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {useRouter} from 'next/navigation';
-import {toUtf8Csv} from '../lib/csv-file.client';
+import {readableCsv, skippedNote} from '../lib/csv-file.client';
 import {openWorkbook, sheetToCsvFile} from '../lib/xlsx-read.client';
 import {maxBytes, maxLargeBytes} from '../lib/csv-policy';
 import Icon from './Icon';
@@ -14,11 +14,13 @@ function showValue(value) {
 }
 
 function CheckResult({result}) {
-  const {missingColumns = [], typeChanges = [], duplicateRows = [], keyColumns = []} = result;
+  const {missingColumns = [], typeChanges = [], typeNotes = [], duplicateRows = [], keyColumns = []} = result;
+  const kind = t => /^(FLOAT|DOUBLE|DECIMAL)/.test(t) ? '소수' : '정수';
   return <div className="round-check" aria-label="사전 검사 결과">
     <strong>{result.ok ? '사전 검사 통과' : '사전 검사에서 문제가 발견됐습니다'}</strong>
     <span className="round-key">{keyColumns.length ? '행 키 · ' + keyColumns.join(', ') : '키 미지정 · 중복 검사 생략'}</span>
     {result.blockedReason && <p>{result.blockedReason}</p>}
+    {typeNotes.length > 0 && <p>숫자 모양이 달라진 열 · <b>{typeNotes.map(t=>`${t.column}(${kind(t.before)} → ${kind(t.after)})`).join(', ')}</b> — 갱신은 됩니다. 합계·평균은 그대로지만, 정수끼리 나누어 몫만 쓰는 계산(//)은 결과가 달라질 수 있습니다.</p>}
     {missingColumns.length > 0 && <p>빠진 필수 열 · <b>{missingColumns.join(', ')}</b></p>}
     {typeChanges.length > 0 && <div className="round-types"><table>
       <caption>자료형이 달라진 열</caption>
@@ -91,7 +93,7 @@ export default function RoundRefresh({analysisId, view, onFamily, onSettings}) {
     setSelection(null); setResult(null); setError(''); setPhase('');
   }
 
-  async function check(source, book = null, sheet = '') {
+  async function check(source, book = null, sheet = '', separator = null) {
     if (!source) return;
     active.current?.abort();
     const req = new AbortController();
@@ -108,14 +110,16 @@ export default function RoundRefresh({analysisId, view, onFamily, onSettings}) {
         csv = await sheetToCsvFile(book, sheet, source.name);
       }
       if (csv.size > maxLargeBytes) throw Error('200MB 이하의 CSV를 선택해 주세요.');
-      const file = await toUtf8Csv(csv);
+      // An Excel sheet is already comma CSV; a CSV file that reads two ways lets the user pick, as on the start screen.
+      const read = await readableCsv(csv, /\.xlsx$/i.test(source.name) ? ',' : separator), file = read.file;
+      const pick = !/\.xlsx$/i.test(source.name) && read.options.length > 1 ? {options: read.options, used: read.used} : null;
       if (file.size > maxLargeBytes) throw Error('200MB 이하의 CSV를 선택해 주세요.');
       if (req.signal.aborted) return;
       const res = await postFile(base+'?mode=check',file,req.signal);
       const data = await res.json();
       if (req.signal.aborted) return;
       if (!res.ok && typeof data.ok !== 'boolean') throw Error(data.error || '사전 검사에 실패했습니다.');
-      setSelection({source, book, sheet, file}); setResult(data);
+      setSelection({source, book, sheet, file, pick, openQuoteLine: file.openQuoteLine ?? 0, skipped: skippedNote(file).trim()}); setResult(data);
     } catch (e) {
       if (!req.signal.aborted) setError(e.message || '파일을 검사할 수 없습니다.');
     } finally {
@@ -180,6 +184,11 @@ export default function RoundRefresh({analysisId, view, onFamily, onSettings}) {
           {selection.book.sheets.map(name=><option key={name}>{name}</option>)}</select></label>}
       <div aria-live="polite">
         {phase === 'check' && <p>파일을 읽고 열과 행 키를 확인하고 있습니다.</p>}
+        {selection.pick && <p className="separator-pick">이 파일은 두 가지로 읽을 수 있습니다 ·{' '}
+          {selection.pick.options.map(([d, n])=><button key={d} type="button" className="small" disabled={creating || phase === 'check'} aria-pressed={selection.pick.used === d}
+            onClick={()=>check(selection.source, selection.book, selection.sheet, d)}>{({',':'쉼표로', ';':'세미콜론으로', '\t':'탭으로', '|':'세로줄로'})[d]} 나누기({n}열){selection.pick.used === d ? ' · 지금' : ''}</button>)}</p>}
+        {selection.skipped && <p>{selection.skipped}</p>}
+        {selection.openQuoteLine > 0 && <p role="alert">{selection.openQuoteLine.toLocaleString('ko-KR')}번째 줄에서 연 따옴표가 닫히지 않아 그 뒤가 모두 한 칸으로 읽혔습니다. 파일을 확인해 주세요.</p>}
         {result && <CheckResult result={result}/>}
         {error && <p role="alert">{error}</p>}
         {creating && <p>새 원본으로 셀을 다시 계산하고 있습니다.</p>}

@@ -1,4 +1,4 @@
-# MadCast · 앞날 예측 (v1.1)
+# MadCast · 앞날 예측 (v1.6)
 # 예측법 후보를 여러 시점에서 “그때까지의 자료만 보고” 예측해 보는 방식(굴려 가며 검증)으로 비교하고,
 # 가장 나은 방법으로 앞날을 예측한다. 범위는 같은 검증에서 실제로 틀린 폭으로 정한다.
 import os
@@ -49,11 +49,35 @@ def _methods(season):
 def _past(a):
     return pd.Series(a).interpolate().ffill().bfill().values        # gaps between two past values, then carry the last one forward
 
+def _odd_end(y, season):
+    """The last period far from the periods like it (the same weekday or month in earlier cycles, else the ones just before):
+    a day counted only in part, one unusual order. Every method starts from the end of the series, so such a value carries
+    into all the periods ahead (online retail: one cancelled order on the last day raised a 14-day total by half)."""
+    v = y[-1]
+    if np.isnan(v): return None
+    step = season if season and len(y) > 8 * season else 1
+    peers = y[-1 - step::-step][:8]; peers = peers[~np.isnan(peers)]
+    if len(peers) < 5: return None
+    med = float(np.median(peers)); spread = max(float(np.median(np.abs(peers - med))) * 1.4826, abs(med) * 0.05)
+    if med <= 0 or spread == 0: return None
+    ratio = v / med
+    return (float(v), med, ratio, step, len(peers)) if abs(v - med) / spread >= 4 and (ratio >= 2.5 or ratio <= 0.4) else None
+
+def _when(col):
+    """Dates from a column. Whole numbers that are years (2015), year-months (201503) or days (20150331) are read as such:
+    read as plain numbers they would all land on one day in January 1970, and a yearly table was refused as "1 day of data"."""
+    if pd.api.types.is_numeric_dtype(col) and not pd.api.types.is_bool_dtype(col):
+        n = col.dropna()
+        if len(n) and (n % 1 == 0).all():
+            for low, high, form in ((1500, 2200, '%Y'), (150001, 220012, '%Y%m'), (15000101, 22001231, '%Y%m%d')):
+                if n.between(low, high).all(): return pd.to_datetime(col.map(lambda x: None if pd.isna(x) else str(int(x))), format=form, errors='coerce')
+    return pd.to_datetime(col, errors='coerce')
+
 def run(df, inputs):
     tcol, vcol = inputs['time'], inputs['value']
     for c in (tcol, vcol):
         if c not in df.columns: raise SystemExit(f'{c} 열이 없습니다.')
-    t = pd.to_datetime(df[tcol], errors='coerce'); v = pd.to_numeric(df[vcol], errors='coerce')
+    t = _when(df[tcol]); v = pd.to_numeric(df[vcol], errors='coerce')
     ok = t.notna() & v.notna()
     if ok.sum() < 20: raise SystemExit('날짜와 값이 모두 있는 행이 20개보다 적습니다.')
     s = pd.Series(v[ok].values, index=t[ok].values).sort_index()
@@ -64,15 +88,30 @@ def run(df, inputs):
     # Only when there is not a single weekend observation: one Saturday value must stay on its Saturday, never be moved onto the Friday.
     if freq == 'D' and not inputs.get('freq') and len(s) >= 30 and not (s.index.dayofweek >= 5).any(): freq = 'B'
     how = inputs.get('agg') or 'sum'
+    raw_at, raw_gap = pd.Series(s.index, index=s.index), pd.Series(s.index).diff().median()
     # Sums: a period with no rows is a real zero. Means: it stays empty here and is filled per forecast origin from the past only (_past),
     # so a value that is still in the future at that origin can never leak into its history.
     s = ((s.resample(freq).sum(min_count=1) if freq == 'B' else s.resample(freq).sum(min_count=1).fillna(0.0)) if how == 'sum' else s.resample(freq).mean())          # a market holiday is an empty day, not a zero
+    # A last period the data covers only in part (a day up to noon, a week with only its Monday) is not a total: summed, it looks
+    # like a drop and pulls the forecasts down. It is left out, and the forecast starts with it. "In part" is against the periods
+    # before it: a shop whose records stop at 19:00 every day has every day end there, and its last day is complete.
+    partial = None
+    if how == 'sum' and len(s) > 20 and pd.notna(raw_gap):
+        span = lambda lab: (lab - pd.Timedelta(days=6), lab + pd.Timedelta(days=1)) if freq.startswith('W') else (lab, lab + pd.Timedelta(days=1)) if freq in ('D', 'B') else (lab, pd.date_range(lab, periods=2, freq=freq)[1])
+        covers = [((at + raw_gap) - span(lab)[0]) / (span(lab)[1] - span(lab)[0]) for lab, at in raw_at.resample(freq).max().dropna().iloc[-29:].items()]
+        if len(covers) >= 9 and covers[-1] < 0.9 * float(np.median(covers[:-1])):
+            partial = (str(span(s.index[-1])[0].date()), float(s.iloc[-1]), max(0.0, covers[-1] / float(np.median(covers[:-1])))); s = s.iloc[:-1]
     empty = int(s.isna().sum())
     unit, season = FREQ[freq]
     y = s.values.astype(float)
     h = int(min(max(1, float(inputs.get('ahead') or (14 if freq == 'D' else 10 if freq == 'B' else 8 if freq == 'W' else 6 if freq == 'MS' else 3))), 60))
     start = max(len(y) // 2, 2 * (season or 3) + 4)
-    origins = list(range(start, len(y) - h + 1, max(1, (len(y) - h - start) // 24 or 1)))[-24:]      # up to 24: half to choose the method, half to judge it
+    at = lambda a: list(range(a, len(y) - h + 1, max(1, (len(y) - h - a) // 24 or 1)))[-24:]      # up to 24: half to choose the method, half to judge it
+    origins = at(start); cycle = season
+    # Under two full cycles before the first check (a year of weekly sales, two years of monthly figures): the cycle cannot be
+    # checked, so the series is forecast without it and the result says so. Before, such a series was refused.
+    lean = len(origins) < 3 and bool(season)
+    if lean: cycle = season if season > 12 else 0; start = max(len(y) // 2, 10); origins = at(start)
     if len(origins) < 3: raise SystemExit(f'검증할 시점이 부족합니다({len(y)}{unit} 자료, {h}{unit} 앞 예측). 더 긴 자료나 더 짧은 예측 기간이 필요합니다.')
     # The method is chosen on the earlier origins and judged on the later ones: choosing the best of many candidates and then
     # reporting that same error would flatter the result (on a directionless series it "passed" 38 times in 100).
@@ -83,7 +122,7 @@ def run(df, inputs):
     if cut < n_o and len(pick) < 3: cut = n_o; pick = list(range(n_o))
     split = cut < n_o
     rows, errs_by, signed = [], {}, {}
-    for name, f in _methods(season).items():
+    for name, f in _methods(cycle).items():
         e, started = [], time.time()
         try:
             for o in origins: e.append(np.asarray(f(_past(y[:o])[-FIT:], h), float) - y[o:o + h])       # empty target periods stay NaN and are not scored
@@ -104,35 +143,53 @@ def run(df, inputs):
     # The forecast is made with the candidate only when it passed. Otherwise the simple method stands: a method that was best on the
     # choosing origins but did not hold up on the judging ones is not a reason to move away from "last value".
     # (On twenty stock series such picks were up to 54% worse than "last value" over the following year.)
-    used = best[0] if passed else base_name
-    future = np.asarray(_methods(season)[used](_past(y)[-FIT:], h), float)
-    E = errs_by[used]; band = pct(E, 0)                       # how far off the method in use was, step by step
+    # When it did not pass, the forecast comes from the simpler of two plain methods: "last value", or the recent mean when the recent
+    # mean was closer over all validation origins. Around a steady level (daily demand, monthly rates) "last value" repeats the noise
+    # of one day. Checked on the benchmark tasks with the later part held back (retest_fallback.py); the pass check itself is unchanged.
+    plain = '최근 평균'
+    settled = plain in errs_by and not flat and float(np.nanmean(errs_by[plain])) < float(np.nanmean(errs_by[base_name]))
+    used = best[0] if passed else (plain if settled else base_name)
+    future = np.asarray(_methods(cycle)[used](_past(y)[-FIT:], h), float)
+    odd = None if flat else _odd_end(y, season)
+    alt = np.asarray(_methods(cycle)[used](_past(y[:-1])[-FIT:], h + 1), float)[1:] if odd else None          # the same method with the last value unknown
+    wide = lambda a: np.maximum.accumulate(pct(a, 0))          # a period further ahead is never given a narrower range than a nearer one
+    floor = (lambda v: max(0.0, v)) if np.nanmin(y) >= 0 else (lambda v: v)          # counts and amounts that were never negative: the range does not go below zero
+    E = errs_by[used]; band = wide(E)                       # how far off the method in use was, step by step
     whole = ~np.isnan(signed[used]).any(axis=1)                 # a total with a missing day is not a total: only fully observed periods are used
     total_err = np.abs(signed[used][whole].sum(axis=1)); total_band = float(np.percentile(total_err, 80)) if len(total_err) else float(band.sum())     # error of the sum itself, not the sum of step errors
     # Honest check of the band: for each origin, build the band from the other origins and see whether this one falls inside.
     # Only periods that were really observed are counted (an empty period is neither a hit nor a miss).
-    hits = [(E[i] <= pct(np.delete(E, i, axis=0), 0))[~np.isnan(E[i])] for i in range(len(E))]; counted = int(sum(len(x) for x in hits))
+    hits = [(E[i] <= wide(np.delete(E, i, axis=0)))[~np.isnan(E[i])] for i in range(len(E))]; counted = int(sum(len(x) for x in hits))
     cover = float(sum(x.sum() for x in hits)) / counted * 100 if len(E) >= 4 and counted else None
     total_cover = float(np.mean([total_err[i] <= np.percentile(np.delete(total_err, i), 80) for i in range(len(total_err))])) * 100 if len(total_err) >= 4 else None
     idx = pd.date_range(s.index[-1], periods=h + 1, freq=freq)[1:]
     hist_rows = [[str(d.date()), None if np.isnan(val) else round(float(val), 4), None, None, None] for d, val in zip(s.index[-min(len(s), 4 * h):], y[-min(len(s), 4 * h):])]
-    fut_rows = [[str(d.date()), None, round(float(p), 4), round(float(p - b), 4), round(float(p + b), 4)] for d, p, b in zip(idx, future, band)]
+    fut_rows = [[str(d.date()), None, round(float(p), 4), round(float(floor(p - b)), 4), round(float(p + b), 4)] for d, p, b in zip(idx, future, band)]
+    # The chart starts the forecast and its range where the actual line ends (the last observed value), so the two lines meet.
+    chart_rows = [list(r) for r in hist_rows] + fut_rows
+    if hist_rows and hist_rows[-1][1] is not None: chart_rows[len(hist_rows) - 1][2:] = [hist_rows[-1][1]] * 3
     own = [e for e in (inputs.get('_experience') or []) if isinstance(e, dict) and e.get('kind') == 'forecast' and e.get('ranking')]
     known = EXPERIENCE + own
     near = sorted(known, key=lambda e: (0 if e.get('unit') == unit else 1) + abs(np.log10(max(e.get('length') or 1, 1)) - np.log10(len(y))) + (0 if bool(e.get('season')) == bool(season) else 1))
     nf = lambda x: f'{x:,.0f}' if abs(x) >= 100 else f'{x:,.2f}'
+    period = {'일': '날', '거래일': '거래일', '주': '주', '월': '달', '분기': '분기', '연': '해'}.get(unit, unit)
+    when = lambda d: d.strftime('%Y-%m') if freq == 'MS' else d.strftime('%Y') if freq == 'YS' else f'{(d - pd.Timedelta(days=6)).date()}부터' if freq.startswith('W') else str(d.date())
+    end_notes = ([f'마지막 {period}({partial[0] if not freq.startswith("W") else partial[0] + "부터"}): 자료가 다른 {period}의 {partial[2] * 100:.0f}% 길이만 있어(덜 모임) 합계가 작게 나오므로 빼고, 그 {period}부터 예측했습니다(뺀 값 {nf(partial[1])}).'] if partial else []) + \
+        ([f'마지막 {period}({when(s.index[-1])})의 값({nf(odd[0])})이 ' + (f'같은 {"요일" if unit in ("일", "거래일") else period} 최근 {odd[4]}번의' if odd[3] > 1 else f'바로 앞 {odd[4]}{unit}의') +
+          f' 가운데 값({nf(odd[1])})의 ' + (f'{odd[2]:.1f}배' if odd[2] >= 1 else f'{odd[2] * 100:.0f}%뿐') + '입니다. 일부만 집계됐거나 특별한 일이 있던 때라면 예측이 이 값에 끌려갑니다(이 값을 빼고 예측하면 ' +
+          (f'다음 {h}{unit} 합계 {nf(alt.sum())}' if how == 'sum' else f'{h}{unit} 뒤 {nf(alt[-1])}') + '). 그렇다면 마지막 값을 뺀 셀로 다시 실행하세요.'] if odd else [])
     return {
-        'stats': [{'label': '쓴 예측법', 'value': used, 'note': '값이 변하지 않아 예측법을 가릴 것이 없음' if flat else (f'2위 {ranked[1][0]} · 뒤 시점에서 기준 대비 오차 {ratio:.0f}%' if passed else f'후보 1위 ‘{best[0]}’은(는) 뒤 시점에서 “마지막 값 그대로”를 확실히 이기지 못해(기준 대비 {ratio:.0f}%) 쓰지 않음')},
-                  ({'label': f'다음 {h}{unit} 합계 예측', 'value': nf(future.sum()), 'note': f'80% 범위 {nf(future.sum() - total_band)} ~ {nf(future.sum() + total_band)}' + (f'(합계 범위 적중 {total_cover:.0f}%, 기간 전체가 관측된 {len(total_err)}개 시점 기준)' if total_cover is not None else '') + f' · 마지막 {unit} 값 {nf(y[-1])}'} if how == 'sum' else
-                   {'label': f'{h}{unit} 뒤 예측', 'value': nf(future[-1]), 'note': f'80% 범위 {nf(future[-1] - band[-1])} ~ {nf(future[-1] + band[-1])} · 마지막 {unit} 값 {nf(_past(y)[-1])}'}),
+        'stats': [{'label': '쓴 예측법', 'value': used, 'note': '값이 변하지 않아 예측법을 가릴 것이 없음' if flat else (f'2위 {ranked[1][0]} · 뒤 시점에서 기준 대비 오차 {ratio:.0f}%' if passed else (f'뒤 시점에서 “마지막 값 그대로”를 확실히 이기지는 못했지만(기준 대비 {ratio:.0f}%), 단순한 두 방법(마지막 값 그대로·최근 평균) 가운데서는 검증에서 덜 틀려서 씀' if used == best[0] else f'후보 1위(‘{best[0]}’)는 뒤 시점에서 “마지막 값 그대로”를 확실히 이기지 못해(기준 대비 {ratio:.0f}%) 쓰지 않음' + (' · 대신 단순한 두 방법(마지막 값 그대로·최근 평균) 가운데 검증에서 덜 틀린 최근 평균을 씀' if used == plain else '')))},
+                  ({'label': f'다음 {h}{unit} 합계 예측', 'value': nf(future.sum()), 'note': f'80% 범위 {nf(floor(future.sum() - total_band))} ~ {nf(future.sum() + total_band)}' + (f'(합계 범위 적중 {total_cover:.0f}%, 기간 전체가 관측된 {len(total_err)}개 시점 기준)' if total_cover is not None else '') + f' · 마지막 {unit} 값 {nf(y[-1])}'} if how == 'sum' else
+                   {'label': f'{h}{unit} 뒤 예측', 'value': nf(future[-1]), 'note': f'80% 범위 {nf(floor(future[-1] - band[-1]))} ~ {nf(future[-1] + band[-1])} · 마지막 {unit} 값 {nf(_past(y)[-1])}'}),
                   {'label': '검증에 쓴 시점', 'value': (f'{len(pick)} + {n_o - cut}개' if split else f'{n_o}개'), 'note': (f'앞 {len(pick)}개 시점으로 고르고 뒤 {n_o - cut}개 시점으로 판정' + (f'(정답이 겹치는 {cut - len(pick)}개 시점은 뺌)' if len(pick) < cut else '') if split else '고른 시점과 판정 시점을 나누지 못함') + f' · {h}{unit} 앞 예측 · {len(y)}{unit} 자료 · {unit} 단위로 {"합침" if how == "sum" else "평균"}' + (f' · 값이 없는 {unit} {empty}개' if how != 'sum' and empty else '')},
                   {'label': '80% 범위가 실제로 맞은 비율', 'value': '잴 수 없음' if cover is None else f'{cover:.0f}%', 'note': f'한 시점씩 빼고 나머지로 범위를 만들어 그 시점을 맞히는지 본 값(목표 80%, 관측된 {counted}칸 기준)' if cover is not None else '검증 시점이 4개보다 적음'},
                   {'label': '비슷한 과제에서 이긴 예측법(경험)', 'value': near[0]['ranking'][0][0], 'note': f"{near[0].get('field', '이 Mac의 이전 실행')} · {near[0]['title']} · 경험 {len(known)}건 중 가장 비슷한 과제"}],
         'tables': [{'title': '과거 시점별 예측 오차 순위', 'columns': ['예측법', '고를 때 오차(앞 시점)', '판정 오차(뒤 시점)', '상대 오차', '초'], 'rows': [base] + ranked},
                    {'title': '최근 값과 예측', 'columns': ['날짜', '실제', '예측', '80% 하한', '80% 상한'], 'rows': hist_rows + fut_rows}],
-        'charts': [{'title': f'최근 값과 다음 {h}{unit} 예측({used})', 'columns': ['날짜', '실제', '예측', '80% 하한', '80% 상한'], 'rows': hist_rows + fut_rows, 'chart': {'type': 'line', 'x': '날짜', 'y': ['실제', '예측'], 'dashed': ['예측'], 'bands': [{'low': '80% 하한', 'high': '80% 상한', 'of': '예측', 'label': '80% 범위'}]}}],
+        'charts': [{'title': f'최근 값과 다음 {h}{unit} 예측({used})', 'columns': ['날짜', '실제', '예측', '80% 하한', '80% 상한'], 'rows': chart_rows, 'chart': {'type': 'line', 'x': '날짜', 'y': ['실제', '예측'], 'dashed': ['예측'], 'bands': [{'low': '80% 하한', 'high': '80% 상한', 'of': '예측', 'label': '80% 범위'}]}}],
         'learned': {'kind': 'forecast', 'unit': unit, 'season': int(season), 'length': int(len(y)), 'horizon': h, 'ranking': [[r[0], r[3]] for r in ranked][:10], 'baseline': [base[0], base[3]], 'title': f'{vcol} {h}{unit} 앞'},
         'validation': {'label': (f'앞 시점에서 고른 후보({best[0]})가 뒤 시점에서도 “마지막 값 그대로”보다 나은가' if split else '고른 예측법이 “마지막 값 그대로”보다 나은가(고른 시점과 같은 시점으로 판정: 낙관적)'), 'value': f'평균 오차 {nf(judged)}', 'baseline': f'기준 {nf(judged_base)} · 판정 시점 {faced}개 중 {wins}개에서 기준보다 나음' + (f' · 고를 때는 {nf(best[1])} 대 {nf(base[1])}' if split else ''), 'passed': passed},
-        'assumptions': [f'{unit} 단위로 {"합친" if how == "sum" else "평균한"} 값을 예측' + (' · 주말 값이 하나도 없는 자료라 월~금 단위로 봄(금요일 다음은 월요일, 공휴일은 빈 날로 두며 실제 다음 영업일이 아닐 수 있음)' if freq == 'B' else '') + (f' · 각 시점에서 최근 {FIT:,}개 값으로 예측법을 맞춤' if len(y) > FIT else ''), f'검증은 {n_o}개 시점에서 그 이전 자료만 보고 {h}{unit} 앞을 예측해 실제와 비교. 예측법은 앞 시점들의 오차로 고르고 통과 여부는 뒤 시점들로만 판정' if split else f'검증은 {n_o}개 시점에서 그 이전 자료만 보고 {h}{unit} 앞을 예측해 실제와 비교(시점이 적어 고르는 시점과 판정 시점이 같음)', '범위는 가정한 분포가 아니라 이 검증에서 실제로 틀린 폭의 80% 지점(합계는 합계 자체가 틀린 폭)', '범위는 모든 검증 시점의 오차로 정했으므로 앞으로의 적중률은 위 수치보다 낮을 수 있음', '앞 시점에서 고른 후보가 뒤 시점에서 기준에 미달하면 “마지막 값 그대로”로 예측함(다른 후보로 갈아타지 않음: 뒤 시점을 보고 다시 고르면 낙관적이 됨). 행사·휴일 직후처럼 마지막 값이 평소와 다르면 그대로 이어진다고 보는 것이므로 주의', ('값이 없는 기간은 0으로 봄' if how == 'sum' and freq != 'B' else '값이 없는 기간은 각 검증 시점에서 그 이전 값만으로 메우고, 채점에서는 뺌')],
-        'notes': ['상대 오차는 평균 오차를 평소 한 기간 사이의 변화량으로 나눈 값(1보다 작으면 평소 변화보다 작게 틀림)', '휴일·행사처럼 자료에 없는 일은 반영하지 못함', '사전학습 모델 Timestral은 별도 전문 에이전트(주 단위, 64주 이상)', '경험: 연습 데이터 50개 예측 과제(소매, 축구, 야구, 교통·수요, 환경, 에너지, 경제, 인구·보건; 같은 자료에서 나온 과제가 여럿)와 이 Mac에서의 실행 기록. 과제를 하나씩 빼고 보면 가장 비슷한 과제의 1위를 골랐을 때의 손해 55.2%, 항상 가장 많이 이긴 방법 113.1%. 분야를 통째로 빼면 65.5% 대 95.4%', '벤치마크 50개 과제에서 앞 시점으로 고른 방법이 뒤 시점에서도 “마지막 값 그대로”를 이긴 것은 38개(뒤 시점을 보고 고르면 49개: 고른 뒤에 채점해야 하는 이유). 방향 없이 오르내리는 자료에서는 마지막 값이 가장 나은 예측이고, 그때의 검증 미달은 정상', '통과 판정을 직접 재 봄: 아무 방향 없는 자료 100개 중 12개가 그래도 통과로 나왔고, 추세가 있는 자료는 92개, 일정 수준을 오가는 자료는 95개가 통과. 통과가 앞날을 맞힌다는 보증은 아님'],
+        'assumptions': [f'{unit} 단위로 {"합친" if how == "sum" else "평균한"} 값을 예측' + (' · 주말 값이 하나도 없는 자료라 월~금 단위로 봄(금요일 다음은 월요일, 공휴일은 빈 날로 두며 실제 다음 영업일이 아닐 수 있음)' if freq == 'B' else '') + (f' · 각 시점에서 최근 {FIT:,}개 값으로 예측법을 맞춤' if len(y) > FIT else ''), f'검증은 {n_o}개 시점에서 그 이전 자료만 보고 {h}{unit} 앞을 예측해 실제와 비교. 예측법은 앞 시점들의 오차로 고르고 통과 여부는 뒤 시점들로만 판정' if split else f'검증은 {n_o}개 시점에서 그 이전 자료만 보고 {h}{unit} 앞을 예측해 실제와 비교(시점이 적어 고르는 시점과 판정 시점이 같음)', '범위는 가정한 분포가 아니라 이 검증에서 실제로 틀린 폭의 80% 지점(합계는 합계 자체가 틀린 폭). 먼 기간의 범위는 가까운 기간보다 좁아지지 않게 하고, 음수가 없던 자료는 0 아래로 내리지 않음', '범위는 모든 검증 시점의 오차로 정했으므로 앞으로의 적중률은 위 수치보다 낮을 수 있음', '앞 시점에서 고른 후보가 뒤 시점에서 기준에 미달하면 “마지막 값 그대로”로 예측함(다른 후보로 갈아타지 않음: 뒤 시점을 보고 다시 고르면 낙관적이 됨). 행사·휴일 직후처럼 마지막 값이 평소와 다르면 그대로 이어진다고 보는 것이므로 주의', ('값이 없는 기간은 0으로 봄' if how == 'sum' and freq != 'B' else '값이 없는 기간은 각 검증 시점에서 그 이전 값만으로 메우고, 채점에서는 뺌')],
+        'notes': end_notes + ([f'{unit} 단위 예측에는 해마다 되풀이되는 오르내림({season}{unit} 주기)을 넣지 않습니다(연말 성수기처럼 해마다 오는 변화는 반영되지 않음).'] if season > 12 else [f'자료가 {len(y)}{"개월" if unit == "월" else unit}로 짧아 {"요일마다" if unit in ("일", "거래일") else "해마다"} 되풀이되는 오르내림({season}{"개월" if unit == "월" else unit} 주기)은 예측에 넣지 못했습니다(주기를 확인하려면 자료가 더 길어야 함).'] if lean else []) + ['상대 오차는 평균 오차를 평소 한 기간 사이의 변화량으로 나눈 값(1보다 작으면 평소 변화보다 작게 틀림)', '휴일·행사처럼 자료에 없는 일은 반영하지 못함', '사전학습 모델 Timestral은 별도 전문 에이전트(주 단위, 64주 이상)', '경험: 연습 데이터 50개 예측 과제(소매, 축구, 야구, 교통·수요, 환경, 에너지, 경제, 인구·보건; 같은 자료에서 나온 과제가 여럿)와 이 Mac에서의 실행 기록. 과제를 하나씩 빼고 보면 가장 비슷한 과제의 1위를 골랐을 때의 손해 55.2%, 항상 가장 많이 이긴 방법 113.1%. 분야를 통째로 빼면 65.5% 대 95.4%', '벤치마크 50개 과제에서 앞 시점으로 고른 방법이 뒤 시점에서도 “마지막 값 그대로”를 이긴 것은 38개(뒤 시점을 보고 고르면 49개: 고른 뒤에 채점해야 하는 이유). 방향 없이 오르내리는 자료에서는 마지막 값이 가장 나은 예측이고, 그때의 검증 미달은 정상', '후보가 미달일 때 무엇으로 예측할지도 재 봄(벤치마크 43개 과제의 자료 161개, 판단에 쓰지 않은 뒷부분으로 채점): “마지막 값 그대로”만 쓸 때보다, 마지막 값과 최근 평균 중 검증에서 덜 틀린 쪽을 쓰면 오차가 평균 3.4% 작았음(나아진 과제 10개, 나빠진 과제 5개, 가장 나빠진 과제 +7%). 방향 없이 오르내리는 자료 100개에서는 +0.6%', '통과 판정을 직접 재 봄: 아무 방향 없는 자료 100개 중 12개가 그래도 통과로 나왔고, 추세가 있는 자료는 92개, 일정 수준을 오가는 자료는 95개가 통과. 통과가 앞날을 맞힌다는 보증은 아님'],
     }

@@ -3,7 +3,7 @@
 import {useLabels} from './useNumberPrefs';
 import {useLayoutEffect,useMemo,useRef} from 'react';
 import {W,H,L,R,T,B,PALETTE,painter,niceTicks,fmt,Frame,usePoint,Tip,Guide} from './ChartFrame';
-import {boxData,categoryData,donutData,heatScale,histogramData,percentages,waterfallData} from '../lib/result-chart-data.mjs';
+import {boxData,categoryData,donutData,heatScale,histogramData,percentages,spreadCounts,waterfallData} from '../lib/result-chart-data.mjs';
 
 const full = new Intl.NumberFormat('ko-KR',{maximumSignificantDigits:16});
 const number = v => v == null ? '—' : full.format(v);
@@ -37,6 +37,8 @@ function Legend({series,paint=(_,i)=>colour(i)}) {
   return series.map((name,i)=><span key={name}><i style={{background:paint(name,i)}}/>{name}</span>);
 }
 function RowCount({result}) {
+  // A box plot or histogram of a long result keeps rows evenly spaced through all of it, not the first ones.
+  if (result.sampled) return ` · 전체 ${Number(result.total).toLocaleString('ko-KR')}행 중 ${result.rows.length.toLocaleString('ko-KR')}행을 고르게 뽑아 그림`;
   return result.truncated ? ` · 앞 ${result.rows.length.toLocaleString('ko-KR')}행 기준` : null;
 }
 const spanLine = (name,value) => <span key={name}>{name}<em>{value}</em></span>;
@@ -44,30 +46,36 @@ const spanLine = (name,value) => <span key={name}>{name}<em>{value}</em></span>;
 function Histogram({result,chart}) {
   const col=result.columns.indexOf(chart.y[0]);
   const {bins,n,missing,invalid}=useMemo(()=>histogramData(result.rows,col,chart.bins),[result.rows,col,chart.bins]);
+  // Drawn from evenly picked rows, a bar's height is its share of the values: a count of picked rows is not a count of the data.
+  const share=Boolean(result.sampled)&&n>0, value=b=>share ? b.count/n*100 : b.count;
+  // Rows picked by value carry the exact number of values and blanks of the whole result.
+  const whole=useMemo(()=>spreadCounts(result,chart)?.get(null) ?? null,[result,chart]);
+  const pct=v=>number(Math.round(v*10)/10)+'%';
   const band=(W-L-R)/Math.max(1,bins.length);
   const [at,move,clear,set,focus]=usePoint(bins.length,band,.5);
-  const ticks=niceTicks(0,Math.max(1,...bins.map(b=>b.count)),5,1);
-  const max=Math.ceil(ticks.at(-1));
-  const countTicks=[...new Set([...ticks.filter(Number.isInteger),max])];
+  const ticks=share ? niceTicks(0,Math.max(...bins.map(value)),5) : niceTicks(0,Math.max(1,...bins.map(b=>b.count)),5,1);
+  const max=share ? ticks.at(-1) : Math.ceil(ticks.at(-1));
+  const countTicks=share ? ticks : [...new Set([...ticks.filter(Number.isInteger),max])];
   const y=v=>H-B-(H-T-B)*v/max;
   const x=i=>L+(i+.5)*band;
   const interval=i=>`[${number(bins[i].lower)}, ${number(bins[i].upper)}${i===bins.length-1 ? ']' : ')'}`;
   const shown=bins[at];
   const edgeTickIndexes=[...new Set(Array.from({length:5},(_,i)=>Math.round(bins.length*i/4)))];
   return <figure className="chart-card result-variant" data-chart-type="histogram">
-    {bins.length>0 && <div className="chart-plot"><Frame interactive ticks={countTicks} y={y} x={x} labels={[]}
+    {bins.length>0 && <div className="chart-plot"><Frame interactive ticks={countTicks} formatTick={share ? v=>axisLabel(v)+'%' : undefined} y={y} x={x} labels={[]}
       caption={chart.y[0]+' 히스토그램'} onMove={move} onLeave={clear}>
-      {bins.map((b,i)=><g key={i} {...keyEvents(i,set,clear,focus)} aria-label={interval(i)+' · '+b.count+'건'}
+      {bins.map((b,i)=><g key={i} {...keyEvents(i,set,clear,focus)} aria-label={interval(i)+' · '+(share ? pct(value(b))+'(뽑은 '+b.count+'건)' : b.count+'건')}
         data-lower={b.lower} data-upper={b.upper} data-count={b.count}>
         <rect x={L+i*band} y={T} width={band} height={H-B-T} fill="transparent"/>
-        <rect key={b.count} className="rise" x={L+i*band+.5} y={y(b.count)} width={Math.max(0,band-1)}
-          height={H-B-y(b.count)} fill={painter(chart)(chart.y[0],0)}/>
+        <rect key={b.count} className="rise" x={L+i*band+.5} y={y(value(b))} width={Math.max(0,band-1)}
+          height={H-B-y(value(b))} fill={painter(chart)(chart.y[0],0)}/>
       </g>)}
       {at!==null && <Guide x={x(at)}/>}
       {edgeTickIndexes.map(i=><text key={i} x={L+i*band} y={H-B+20} textAnchor={i===0?'start':i===bins.length?'end':'middle'} fontSize="12">
         {axisLabel(i===bins.length?bins.at(-1).upper:bins[i].lower)}</text>)}
-    </Frame>{shown && <Tip x={x(at)} top={y(shown.count)} title={interval(at)}>{spanLine('건수',shown.count)}</Tip>}</div>}
-    <figcaption><span>{chart.y[0]} · 히스토그램</span><small>{n ? bins.length+'개 구간 · '+number(n)+'개 값' : '수치 없음'} · 빈 값 {number(missing)}개 제외{invalid ? ' · 숫자 이외 '+number(invalid)+'개 제외' : ''}<RowCount result={result}/></small></figcaption>
+    </Frame>{shown && <Tip x={x(at)} top={y(value(shown))} title={interval(at)}>{share ? [spanLine('비율',pct(value(shown))),spanLine('뽑은 건수',number(shown.count))] : spanLine('건수',shown.count)}</Tip>}</div>}
+    <figcaption><span>{chart.y[0]} · 히스토그램</span><small>{!n ? '수치 없음' : !share ? bins.length+'개 구간 · '+number(n)+'개 값 · 빈 값 '+number(missing)+'개 제외'+(invalid ? ' · 숫자 이외 '+number(invalid)+'개 제외' : '')
+      : bins.length+'개 구간'+(whole ? ' · 값 '+number(whole.values)+'개 · 빈 값 '+number(whole.blanks)+'개 제외' : '')+' · 세로축은 비율'}<RowCount result={result}/></small></figcaption>
   </figure>;
 }
 
@@ -78,12 +86,16 @@ function BoxChart({result,chart}) {
   const [at,move,clear,set,focus]=usePoint(groups.length,band,.5);
   const {ticks,y}=numericAxis(groups.flatMap(g=>[g.min,g.max]));
   const active=groups[at];
-  const stats=g=>[['n',g.n],['최솟값',g.min],['1사분위',g.q1],['중앙값',g.median],['3사분위',g.q3],
-    ['최댓값',g.max],['이상값',g.outliers.length]];
+  // Rows picked by value carry each group's exact n (outliers are then estimated); rows picked otherwise show the picked n.
+  const counts=useMemo(()=>result.sampled ? spreadCounts(result,chart) : null,[result,chart]);
+  const picked=result.sampled && !counts ? '뽑은 ' : '';
+  const stats=g=>{ const exact=counts?.get(xi<0 ? null : g.group);
+    return [[picked+'n',number(exact ? exact.values : g.n)],['최솟값',number(g.min)],['1사분위',number(g.q1)],['중앙값',number(g.median)],['3사분위',number(g.q3)],
+      ['최댓값',number(g.max)],[picked+'이상값',exact ? '약 '+number(Math.round(g.outliers.length/g.n*exact.values)) : number(g.outliers.length)]]; };
   return <figure className="chart-card result-variant" data-chart-type="box">
     {groups.length>0 && <div className="chart-plot"><Frame interactive ticks={ticks} formatTick={axisLabel} y={y} x={x}
       labels={groups.map(g=>label(g.group))} caption={chart.y[0]+' 상자 그림'} onMove={move} onLeave={clear}>
-      {groups.map((g,i)=><g key={i} {...keyEvents(i,set,clear,focus)} aria-label={label(g.group)+' · '+stats(g).map(([k,v])=>k+' '+number(v)).join(' · ')}
+      {groups.map((g,i)=><g key={i} {...keyEvents(i,set,clear,focus)} aria-label={label(g.group)+' · '+stats(g).map(([k,v])=>k+' '+v).join(' · ')}
         data-group={label(g.group)} data-n={g.n} data-min={g.min} data-max={g.max} data-q1={g.q1} data-q3={g.q3} data-median={g.median}
         data-whisker-low={g.whiskerLow} data-whisker-high={g.whiskerHigh}>
         <rect x={L+i*band} y={T} width={band} height={H-B-T} fill="transparent"/>
@@ -93,7 +105,7 @@ function BoxChart({result,chart}) {
           <line x1={x(i)-half} x2={x(i)+half} y1={y(g.median)} y2={y(g.median)} stroke="var(--chart-ink)" strokeWidth="3"/>
           {g.outliers.map((v,j)=><circle key={j} data-outlier={v} cx={x(i)} cy={y(v)} r={Math.min(3,half)} fill="var(--surface)"><title>{'이상값 '+number(v)}</title></circle>)}
         </g></g>)}
-    </Frame>{active && <Tip x={x(at)} top={y(active.median)} title={label(active.group)}>{stats(active).map(([k,v])=>spanLine(k,number(v)))}</Tip>}</div>}
+    </Frame>{active && <Tip x={x(at)} top={y(active.median)} title={label(active.group)}>{stats(active).map(([k,v])=>spanLine(k,v))}</Tip>}</div>}
     <figcaption><span>{chart.y[0]} · 상자 그림</span><small>{groups.length ? '수염은 1.5×IQR 안의 최솟값·최댓값 · 바깥 점은 이상값' : '수치 없음'}<RowCount result={result}/></small></figcaption>
   </figure>;
 }

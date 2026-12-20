@@ -1,4 +1,4 @@
-# MadPredict · 표 예측 (v1.3). 한 열(결과)을 다른 열들로 예측한다.
+# MadPredict · 표 예측 (v1.8). 한 열(결과)을 다른 열들로 예측한다.
 # ① 후보 모델(단일 5가지, 혼합 2가지, 기준)을 같은 나눔·같은 채점으로 재서 고르고 ② 고른 모델로 무엇이 결과를 좌우하는지 본다.
 # 순서 열이 있으면 앞 시기로 학습해 뒤 시기를 맞히고, 숫자 예측에서는 전체 수준의 흐름(추세)을 뺀 변형도 함께 잰다.
 # 분야별 벤치마크 결과를 “경험”으로 담아 비슷한 과제에서 무엇이 이겼는지 함께 보여 준다.
@@ -20,6 +20,8 @@ from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, log_loss, mean_absolute_error, r2_score
 from sklearn.model_selection import KFold, StratifiedKFold
+try: from sklearn.model_selection import StratifiedGroupKFold
+except ImportError: StratifiedGroupKFold = None          # scikit-learn before 1.0: identical rows are split as before
 from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
@@ -42,10 +44,14 @@ def _models(cls, num, cat, rows):
         '그래디언트 부스팅': make_pipeline(P(False), HistGradientBoostingRegressor(max_iter=100, learning_rate=0.1, random_state=0))}
 
 def _similar(cls, rows, feats, cat_share, known):
-    """Past tasks of the same kind (benchmark + runs on this Mac), nearest first by size, width and share of categorical columns."""
+    """Past tasks of the same kind (benchmark + runs on this Mac), nearest first by size, width and share of categorical columns.
+    The same task run several times on this Mac is listed once (its nearest run)."""
     same = [e for e in known if (e['kind'] == 'class') == cls and e.get('rows') and e.get('features')]
     dist = lambda e: abs(np.log10(max(e['rows'], 1)) - np.log10(max(rows, 1))) + abs(np.log10(e['features']) - np.log10(max(feats, 1))) + abs(e['categorical'] / e['features'] - cat_share)
-    return sorted(same, key=dist)
+    seen, out = set(), []
+    for e in sorted(same, key=dist):
+        if (e.get('field'), e['title']) not in seen: seen.add((e.get('field'), e['title'])); out.append(e)
+    return out
 
 def _n(x):
     return f'{x:,.0f}' if abs(x) >= 100 else f'{x:,.3g}'          # 741 rather than 740.6 or 7.4e+02
@@ -54,7 +60,7 @@ def _line(t, v):
     """Straight line of v against t; flat when every t is the same (one period only)."""
     return np.polyfit(t, v, 1) if np.ptp(t) > 0 else np.array([0.0, float(np.mean(v))])
 
-def _date_like(df, skip):
+def _date_like(df, skip, named=True):
     """A column that both is named like an order (date, season, round…) and whose values really read as one."""
     for c in df.columns:          # real dates first, whatever the column is called
         if c in skip: continue
@@ -63,12 +69,28 @@ def _date_like(df, skip):
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore'); when = pd.to_datetime(df[c].head(200), errors='coerce')
             if when.notna().mean() >= 0.95: return c
+    if not named: return None          # only columns whose values are dates
     for c in df.columns:
         if c in skip: continue
         words = [w for w in __import__('re').split(r'[^a-z가-힣]+', str(c).lower()) if w]
         named = any(w in ('date', 'time', 'day', 'week', 'month', 'year', 'season', 'round', 'datetime', 'timestamp') for w in words) or any(k in str(c) for k in ('날짜', '일자', '시즌', '연도', '회차', '주차'))
-        if named and df[c].nunique() > 1 and _order_key(df[c]) is not None: return c
+        if named and df[c].nunique() > 1:
+            key = _order_key(df[c])
+            if key is not None and _in_file_order(key): return c          # time_in_hospital, hours-per-week: the word only, rows not arranged by it
     return None
+
+def _in_file_order(key):
+    """The rows are arranged by this key: nearly every step to the next row keeps one direction (one series, or one per group)."""
+    k = key.dropna().to_numpy(dtype=float)
+    if len(k) < 3: return False
+    d = np.diff(k)
+    return max((d >= 0).mean(), (d <= 0).mean()) >= 0.9
+
+def _numbering(col):
+    """A row-number column: whole numbers, all different, only going up in file order, with few gaps (1, 2, 3 … or 1001, 1002 …)."""
+    s = pd.to_numeric(col, errors='coerce')
+    if len(s) < 20 or s.isna().any() or not ((s % 1) == 0).all() or not s.is_unique or not s.is_monotonic_increasing: return False
+    return s.iloc[-1] - s.iloc[0] + 1 <= 1.5 * len(s)
 
 def _order_key(col):
     num = pd.to_numeric(col, errors='coerce')
@@ -84,6 +106,17 @@ def _order_key(col):
     return None
 
 def run(df, inputs):
+    # A table with a real date column is checked the way the future is met: learn from the earlier part, predict the later one.
+    # A random split would let rows from the same days sit on both sides and flatter the score. If the dates cannot carry
+    # such a split (too few rows on one side), the random split is used as before.
+    if not (inputs.get('order') in df.columns) and inputs.get('split') != 'random' and inputs.get('target') in df.columns:
+        when = _date_like(df, {inputs['target']}, named=False)
+        if when and df[when].nunique() >= 6 and _order_key(df[when]) is not None:
+            try: return _run(df, {**inputs, 'order': when, '_auto_order': True})
+            except SystemExit: pass
+    return _run(df, inputs)
+
+def _run(df, inputs):
     target = inputs['target']
     if target not in df.columns: raise SystemExit(f'{target} 열이 없습니다.')
     order_col = inputs.get('order') if inputs.get('order') in df.columns and inputs.get('order') != target else ''
@@ -99,10 +132,11 @@ def run(df, inputs):
     if len(d) < 80: raise SystemExit(f'결과 값이 있는 행이 {len(d)}개뿐입니다(80행 이상 필요).')
     y_num = pd.to_numeric(d[target], errors='coerce')
     cls = not (y_num.notna().mean() > 0.98 and y_num.nunique() > 12)
-    num, cat, skipped = [], [], []
+    num, cat, skipped, numbering = [], [], [], []
     for c in chosen:
         v = pd.to_numeric(d[c], errors='coerce')
-        if v.notna().sum() >= d[c].notna().sum() * 0.98 and v.notna().any(): d[c] = v; num.append(c)
+        if not inputs.get('features') and _numbering(df[c]): numbering.append(c)          # a row number (1, 2, 3 … in file order) says nothing about the result
+        elif v.notna().sum() >= d[c].notna().sum() * 0.98 and v.notna().any(): d[c] = v; num.append(c)
         elif d[c].astype(str).nunique() <= 60: d[c] = d[c].astype(str); cat.append(c)
         else: skipped.append(c)
     if not num and not cat: raise SystemExit('쓸 수 있는 설명 열이 없습니다.')
@@ -127,8 +161,15 @@ def run(df, inputs):
         if not splits: raise SystemExit(f'{order_col} 순서로 앞·뒤를 나눌 수 없습니다(' + ', '.join(sorted(set(dropped_folds))) + ').')
         how = f'{order_col} 순서: 앞 시기로 학습해 바로 뒤 시기 맞히기 {len(splits)}번(같은 순서 값은 한쪽에만)'
     else:
-        splits = list((StratifiedKFold(3, shuffle=True, random_state=0).split(X, y)) if cls else KFold(3, shuffle=True, random_state=0).split(X))
-        how = '무작위로 3번 나눠 가린 행 맞히기'
+        # Identical rows (same values in every used column and the result) stay on one side: a copy of a test row among the
+        # training rows is remembered, not predicted, and the score comes out better than it is (wine quality: duplicates are 15%).
+        same = pd.util.hash_pandas_object(X.assign(_y=y.values), index=False).values
+        uniq, group = np.unique(same, return_inverse=True)
+        twins = len(same) - len(uniq) if StratifiedGroupKFold is not None else 0
+        if not twins: splits = list((StratifiedKFold(3, shuffle=True, random_state=0).split(X, y)) if cls else KFold(3, shuffle=True, random_state=0).split(X))
+        elif cls: splits = list(StratifiedGroupKFold(3, shuffle=True, random_state=0).split(X, y, group))
+        else: splits = [(np.flatnonzero(np.isin(group, a)), np.flatnonzero(np.isin(group, b))) for a, b in KFold(3, shuffle=True, random_state=0).split(uniq)]
+        how = '무작위로 3번 나눠 가린 행 맞히기' + (f'(완전히 같은 행 {twins:,}개는 원래 행과 같은 쪽에만)' if twins else '')
     table, per, outs, started = [], {}, {}, time.time()
     for name, m in _models(cls, num, cat, len(X)).items():
         t, folds = time.time(), []
@@ -236,10 +277,28 @@ def run(df, inputs):
     else:
         grouped = view.groupby(pd.qcut(view.x, 8, duplicates='drop'), observed=True).p.mean(); grouped.index = [f'{iv.left:.4g}~{iv.right:.4g}' for iv in grouped.index]
     profile = '예측 평균' if not cls else '가장 흔한 값으로 예측된 비율(%)'
+    # A rare outcome (a failure, a churn): the share of correct answers says little because guessing the common value is already right
+    # most of the time. So the result also says how many of the rare cases were found, on the hidden rows of every split.
+    rare = None
+    if cls and y.nunique() == 2:
+        vc = y.value_counts(); minority = vc.index[-1]; mem = members_of.get(pick, [pick])
+        if vc.iloc[-1] / len(y) <= 0.3 and all(n in outs for n in mem):
+            said, real, prob = [], [], []
+            for i, (tr, te) in enumerate(splits):
+                classes = list(outs[mem[0]][i][1])
+                if minority not in classes: continue
+                pr = np.mean([outs[n][i][0] for n in mem], axis=0)
+                said += list(np.array(classes)[pr.argmax(axis=1)] == minority); real += list((y.iloc[te] == minority).values); prob += list(pr[:, classes.index(minority)])
+            said, real, prob = np.array(said, bool), np.array(real, bool), np.array(prob, float)
+            if real.sum() >= 5:
+                top = np.argsort(-prob, kind='stable')[:max(1, int(round(len(prob) * 0.1)))]
+                rare = {'name': str(minority), 'share': float(vc.iloc[-1] / len(y)), 'real': int(real.sum()), 'found': int((said & real).sum()), 'said': int(said.sum()), 'top10': float(real[top].sum() / real.sum())}
     hint = None if order_col else _date_like(df, {target})
     return {
         'stats': ([{'label': '경고 · 정답이 새는 열 의심', 'value': ', '.join(leaks[:3]), 'note': '이 열들만으로도 결과를 거의 맞힘. 결과가 정해진 뒤에야 아는 값이면 빼고 다시 실행하세요'}] if leaks else []) +
-                 [({'label': f'{target} 맞힌 비율', 'value': f'{picked[1] * 100:.1f}%', 'note': f'기준(가장 흔한 값으로 찍기) {base[1] * 100:.1f}% · 가려 둔 자료에서'} if cls else
+                 ([{'label': f'드문 값 ‘{rare["name"]}’ 찾아낸 비율', 'value': f'{rare["found"] / rare["real"] * 100:.0f}%',
+                    'note': f'가려 둔 자료에서 실제 {rare["real"]:,}건 중 {rare["found"]:,}건을 맞힘' + (f' · 그렇다고 예측한 {rare["said"]:,}건 중 {rare["found"] / rare["said"] * 100:.0f}%가 맞음' if rare['said'] else ' · 그렇다고 예측한 적이 없음') + f' · 가능성이 높은 순으로 위 10%만 봐도 실제의 {rare["top10"] * 100:.0f}%가 들어 있음'}] if rare else []) +
+                 [({'label': f'{target} 맞힌 비율', 'value': f'{picked[1] * 100:.1f}%', 'note': f'기준(가장 흔한 값으로 찍기) {base[1] * 100:.1f}% · 가려 둔 자료에서' + (f' · 드문 값(‘{rare["name"]}’)은 전체의 {rare["share"] * 100:.1f}%뿐이라 찍기만 해도 높게 나옴: 위의 찾아낸 비율을 함께 볼 것' if rare and rare['share'] <= 0.2 else '')} if cls else
                    {'label': f'{target} 예측 오차(평균)', 'value': _n(picked[1]), 'note': f'기준(가운데 값으로 찍기) {_n(base[1])} · 결정계수(R²) {picked[2]:.2f} · 가려 둔 자료에서'}),
                   {'label': '예측에 가장 유용한 열', 'value': lead if helps else '뚜렷한 열 없음', 'note': ' · '.join(f'{r[0]} {r[1]:.0f}%' for r in factors[:3]) if helps else '어느 열을 섞어도 예측이 거의 나빠지지 않음(오차의 1% 미만): 이 열들로는 결과를 가르지 못함'},
                   {'label': '고른 모델', 'value': pick, 'note': ('점수 1위는 ' + best[0] + '이지만 나눔마다 확실히 앞서지 못해 더 단순한 선형을 고름') if pick != best[0] else note},
@@ -256,4 +315,4 @@ def run(df, inputs):
         'validation': {'label': '고른 모델이 기준보다 나은가 · 너무 좋은 점수는 정답 유출 점검', 'value': score_txt(picked) + (' · 정답 유출 의심' if leaks else ''), 'baseline': f'기준 {score_txt(base)}', 'passed': bool(passed)},
         'assumptions': [f'모델 5가지와 기준, 그리고 모델들의 예측을 평균한 혼합 2가지를 같은 나눔({how})으로 학습·채점', f'행이 {cap:,}개를 넘으면 무작위로 {cap:,}행만 사용(앱의 30초 실행 한도). 요인 영향은 고른 모델에서, 마지막 나눔의 가린 행에 대해 열을 하나씩 섞었을 때 나빠지는 정도',
                         '경험: 연습 데이터 71개 과제(축구, F1, 소매, 야구, 교통·수요, 환경, 에너지, 금융·마케팅, 인구·소득, 식품, 전자상거래, 제조, 의료, 교육, 생물, 경제)의 벤치마크와 이 Mac에서의 실행 기록. 과제를 하나씩 빼고 보면, 가장 비슷한 과제의 1위를 그대로 골랐을 때의 손해가 38.0%, 항상 가장 많이 이긴 모델을 쓰면 47.7%(0%는 그 과제의 최선, 100%는 기준 수준)', '한계: 분야를 통째로 빼고 보면(16개 분야) 40.8% 대 49.4%로, 처음 보는 분야에서도 경험으로 고르는 쪽이 나았음. 분야에 따라 이기는 모델이 다름: 스포츠 35개 과제 중 25개는 선형, 그 밖 36개 과제 중 29개는 트리 계열이 1위', '모델 설정은 “그 과제에서 가장 좋았던 설정보다 오차가 평균 몇 % 큰가”가 가장 작은 값을 씀: 선형 강한 규제(+0.3%) · k-최근접 이웃 가까운 75개(+3.3%) · 랜덤 포레스트 잎 3(+1.1%) · 엑스트라 트리 잎 3(+1.5%) · 그래디언트 부스팅 빠르게(0.1×100)(+0.1%)', '혼합 모델(선형+엑스트라 트리, 여기에 부스팅을 더한 것)은 71개 과제 중 33개에서 어떤 단일 모델보다 나았고, 하나만 늘 써야 한다면 가장 안전했음(최선 대비 손해 5%, 단일 모델은 18% 이상). 그래서 후보에 넣음', '경험은 참고이고, 고른 모델은 항상 이 표에서 직접 검증한 순위로 정함'],
-        'notes': ([f'‘{hint}’ 열처럼 순서가 있는 자료로 보입니다. ‘순서 열’에 넣어 다시 실행하면 미래를 맞히는 상황과 같은 방식으로 검증합니다.'] if hint else []) + ([f'{order_col}에 따라 전체 수준이 달라지는 흐름(추세)을 먼저 빼고 맞혔습니다. 요인 순위는 그 흐름을 뺀 나머지를 설명하는 정도입니다.'] if pick.startswith('추세를 빼고 ') else []) + ([f'결과 열에서 숫자로 읽을 수 없는 {unread}행은 뺐습니다.'] if unread else []) + ([f'‘{dominant}’ 열 하나만으로 고른 모델 성능의 대부분이 나옵니다. 결과가 정해진 뒤에야 알 수 있는 값이면 빼고 다시 실행하세요'] if dominant and not leaks else []) + (['쓰지 않은 열(값 종류가 너무 많음): ' + ', '.join(skipped[:8])] if skipped else []) + (['검증에서 뺀 나눔: ' + ', '.join(sorted(set(dropped_folds)))] if dropped_folds else []) + ['영향 순위는 “이 열을 섞으면 예측이 얼마나 나빠지나”로 잰 것으로 원인이라는 뜻이 아님. 서로 비슷한 열이 여럿이면 영향이 나뉘어 작게 보일 수 있음', '유출 경고가 없어도, 설명 열이 결과가 정해지기 전에 알 수 있는 값인지는 직접 확인해야 함', '흔들림은 나눔마다 점수가 달라진 폭(표준편차)']}
+        'notes': ([f'‘{order_col}’ 열이 날짜라서 앞 시기로 배우고 뒤 시기를 맞히는 방식으로 검증했습니다(실제로 앞날을 맞히는 상황과 같음). 섞어서 검증하려면 ‘검증 방식’을 ‘무작위로 섞어서’로 바꾸세요.'] if inputs.get('_auto_order') else []) + ([f'‘{hint}’ 열처럼 순서가 있는 자료로 보입니다. ‘순서 열’에 넣어 다시 실행하면 미래를 맞히는 상황과 같은 방식으로 검증합니다.'] if hint else []) + ([f'{order_col}에 따라 전체 수준이 달라지는 흐름(추세)을 먼저 빼고 맞혔습니다. 요인 순위는 그 흐름을 뺀 나머지를 설명하는 정도입니다.'] if pick.startswith('추세를 빼고 ') else []) + ([f'결과 열에서 숫자로 읽을 수 없는 {unread}행은 뺐습니다.'] if unread else []) + ([f'‘{dominant}’ 열 하나만으로 고른 모델 성능의 대부분이 나옵니다. 결과가 정해진 뒤에야 알 수 있는 값이면 빼고 다시 실행하세요'] if dominant and not leaks else []) + (['쓰지 않은 열(값 종류가 너무 많음): ' + ', '.join(skipped[:8])] if skipped else []) + (['쓰지 않은 열(차례로 늘어나는 행 번호로 보임): ' + ', '.join(numbering[:8])] if numbering else []) + (['검증에서 뺀 나눔: ' + ', '.join(sorted(set(dropped_folds)))] if dropped_folds else []) + ['영향 순위는 “이 열을 섞으면 예측이 얼마나 나빠지나”로 잰 것으로 원인이라는 뜻이 아님. 서로 비슷한 열이 여럿이면 영향이 나뉘어 작게 보일 수 있음', '유출 경고가 없어도, 설명 열이 결과가 정해지기 전에 알 수 있는 값인지는 직접 확인해야 함', '흔들림은 나눔마다 점수가 달라진 폭(표준편차)']}

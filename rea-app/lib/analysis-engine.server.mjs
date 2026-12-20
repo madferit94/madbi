@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { chmodSync, existsSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
-import { DuckDBInstance, LIST, VARCHAR, listValue, StatementType } from '@duckdb/node-api';
+import { DuckDBInstance, JsonDuckDBValueConverter, LIST, VARCHAR, listValue, StatementType } from '@duckdb/node-api';
+import { chartNumber } from './result-chart-data.mjs';
+import { isDistributionChart } from './chart-config.mjs';
 
 // Runs agent-written analysis steps on one saved CSV, on this Mac only.
 // SQL: a fresh in-memory DuckDB with the table loaded from memory and file /
@@ -340,7 +342,52 @@ elif isinstance(result, list) and (not result or isinstance(result[0], dict)):
 else:
     raise SystemExit("result 변수에 표(행 dict 목록 또는 {'columns','rows'})를 넣어 주세요.")
 limit = int(payload.get("limit") or ${MAX_ROWS})
-print(json.dumps({"columns": cols, "rows": out[:limit], "truncated": len(out) > limit, "total": len(out)}, ensure_ascii=False, allow_nan=False))
+budget = int(payload.get("spread") or 0)
+if budget: limit = max(int(payload.get("floor") or ${MAX_ROWS}), min(limit, budget // max(1, len(cols))))
+spread = bool(budget) and len(out) > limit
+def _spots(n, k, jitter):
+    # One row in each of k equal stretches of n rows (see evenSpots); with jitter the place inside a stretch varies.
+    at, prev = [], -1
+    for i in range(k):
+        p = math.floor((i + (((i + 1) * 2654435761) & 0xFFFFFFFF) / 4294967296) * n / k) if jitter else i * n // k
+        prev = max(prev + 1, min(n - k + i, p)); at.append(prev)
+    return at
+rows = [out[i] for i in _spots(len(out), limit, bool(payload.get("jitter")))] if spread else out[:limit]
+extra = {}
+dist = payload.get("dist") or {}
+if spread and dist.get("value") in cols and (not dist.get("group") or dist.get("group") in cols):
+    # As for SQL: within each group, rows spread through the group's rows sorted by the charted value (see spreadSorted).
+    def num(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float, str)): return None
+        try: f = float(v) if not isinstance(v, str) or v.strip() else None
+        except ValueError: return None
+        return f if f is not None and math.isfinite(f) else None
+    def spots(n, k):
+        return set() if k <= 0 else {(n - 1) // 2} if k == 1 else {int(j * (n - 1) / (k - 1) + 0.5) for j in range(k)}
+    vi = cols.index(dist["value"]); gi = cols.index(dist["group"]) if dist.get("group") else -1
+    groups = {}
+    for i, r in enumerate(out):
+        groups.setdefault(r[gi] if gi >= 0 else None, ([], []))[num(r[vi]) is None].append(i)
+    if len(groups) <= 500:
+        # The same plan as planSpread: blanks keep their share, each group a floor of its values, the rest by size.
+        budget = limit; plan = {}
+        for key, (vals, blanks) in groups.items():
+            kb = min(len(blanks), int(limit * len(blanks) / len(out) + 0.5)); budget -= kb; plan[key] = [0, kb]
+        valued = [key for key, (vals, blanks) in groups.items() if vals]
+        floor = max(0, budget) // (2 * max(1, len(valued)))
+        for key in valued: plan[key][0] = min(len(groups[key][0]), floor)
+        rest = sum(len(groups[key][0]) - plan[key][0] for key in valued)
+        left = max(0, budget - sum(plan[key][0] for key in valued))
+        rows = []
+        for key, (vals, blanks) in groups.items():
+            vals.sort(key=lambda i: (num(out[i][vi]), i))
+            m = len(vals)
+            take = spots(m, m if m <= 5 else min(m, max(2, plan[key][0] + (int(left * (m - plan[key][0]) / rest + 0.5) if rest else 0))))
+            rows += [out[i] for p, i in enumerate(vals) if p in take]
+            take = spots(len(blanks), plan[key][1])
+            rows += [out[i] for p, i in enumerate(blanks) if p in take]
+        extra["spreadBy"] = {"value": dist["value"], "group": dist.get("group") or None, "groups": [[k, len(v) + len(b), len(b)] for k, (v, b) in groups.items()]}
+print(json.dumps({"columns": cols, "rows": rows, "truncated": len(out) > limit, "sampled": spread, "total": len(out), **extra}, ensure_ascii=False, allow_nan=False))
 `;
 
 // Analysis Python: its own environment with pandas (release/analysis-python);
@@ -353,7 +400,7 @@ function pythonFor() {
 }
 
 async function runPython(table, code, extra = {}) {
-  const payload = JSON.stringify({ columns: table.columns, rows: table.rows, code, params: extra.params ?? {}, cells: extra.cells ?? {}, limit: extra.limit ?? MAX_ROWS });
+  const payload = JSON.stringify({ columns: table.columns, rows: table.rows, code, params: extra.params ?? {}, cells: extra.cells ?? {}, limit: extra.limit ?? MAX_ROWS, spread: extra.spread || 0, floor: extra.floor ?? MAX_ROWS, dist: extra.dist ?? null, jitter: extra.jitter === true });
   // The bridge accepts up to 50 MB per Python step; say so plainly instead of a format error.
   const request = JSON.stringify({ interpreter: pythonFor(), runner: PYTHON_RUNNER, payload });
   if (Buffer.byteLength(request) > 58_000_000)
@@ -449,7 +496,134 @@ async function countRows(db, sql) {
 // pass more than PASS_LIMIT rows stops with a message instead of silently
 // handing over a partial table.
 export const PASS_LIMIT = 300_000;
-export async function runSteps(table, steps, { params = [], cells = {}, extras = [], finalLimit = MAX_ROWS, failOnSystemError = false } = {}) {
+// A box plot or histogram is drawn from the rows themselves: its last step keeps up to DIST_LIMIT rows, and a longer
+// result keeps rows evenly spaced through the whole result (the first rows alone are often one month or one group).
+// A wide result keeps fewer rows (about DIST_VALUES values in all, never fewer rows than other cells), since every
+// row is saved with the cell and sent to the page.
+export const DIST_LIMIT = 20_000;
+const DIST_VALUES = 100_000;
+const distRows = (columns, floor) => Math.max(floor, Math.min(DIST_LIMIT, Math.floor(DIST_VALUES / Math.max(1, columns))));
+const pickRows = (rows, keep) => Array.from({ length: keep }, (_, i) => rows[Math.floor(i * rows.length / keep)]);
+// Positions of `limit` rows spread through `total`: one in each of `limit` equal stretches (the first row of each). With
+// jitter the place inside each stretch varies, fixed per position, so a result whose rows take turns (sensor A, B, A, B …)
+// keeps both instead of landing on every other row, i.e. on one of them only.
+function evenSpots(total, limit, jitter = false) {
+  const at = []; let prev = -1;
+  for (let i = 0; i < limit; i++) {
+    const p = Math.floor((i + (jitter ? (Math.imul(i + 1, 2654435761) >>> 0) / 4294967296 : 0)) * total / limit);
+    prev = Math.max(prev + 1, Math.min(total - limit + i, p)); at.push(prev);
+  }
+  return at;
+}
+// Rows evenly spaced through a SQL result of `total` rows, read chunk by chunk so a long, wide result is never held whole.
+async function spreadSql(db, sql, limit, total, jitter = false) {
+  const prepared = await selectOnly(db, sql);
+  return await withTimeout(db, (async () => {
+    const result = await prepared.stream();
+    const types = result.columnTypes(), numeric = types.map(type => NUMERIC_TYPE.test(String(type)));
+    const spotsAt = evenSpots(total, limit, jitter), rows = [], at = i => spotsAt[i];
+    let seen = 0;
+    try {
+      for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0 && rows.length < limit; chunk = await result.fetchChunk()) {
+        while (rows.length < limit && at(rows.length) < seen + chunk.rowCount)
+          rows.push(chunk.convertRowValues(at(rows.length) - seen, JsonDuckDBValueConverter).map((v, i) =>
+            numeric[i] && typeof v === 'string' && v !== '' && Number.isFinite(Number(v)) ? asNumber(v) : jsonValue(v)));
+        seen += chunk.rowCount;
+      }
+    } finally { result.closeSync(); }   // stopped before the end, it would block the connection
+    return { columns: result.columnNames(), rows, truncated: true, sampled: true, total, types: types.map(t => String(t)) };
+  })(), 20000);
+}
+// For a box plot or histogram the rows kept follow the charted value: within each group (in the order the groups first
+// appear) they are spread through the group's rows sorted by value, smallest and largest included, and a group of up to
+// five values keeps them all. Quartiles and the shape stay close to the whole result's, and each group's exact row and
+// blank counts travel with the result (spreadBy: { value, group, groups: [[key, rows, blanks], …] }).
+const SPREAD_GROUPS = 500;
+const toCell = (v, numeric) => numeric && typeof v === 'string' && v !== '' && Number.isFinite(Number(v)) ? asNumber(v) : jsonValue(v);
+const spreadSpec = chart => chart && typeof chart === 'object' && chart.y?.[0] ? { value: chart.y[0], group: chart.type === 'box' && chart.x ? chart.x : null } : null;
+const spots = (n, k) => new Set(k <= 0 ? [] : k === 1 ? [Math.floor((n - 1) / 2)] : Array.from({ length: k }, (_, j) => Math.round(j * (n - 1) / (k - 1))));
+// Blank rows keep their share; every group keeps at least min(its values, half the rest / groups) of its values, so a
+// small group's quartiles come from enough of its own rows (3 picks would make them the minimum, middle and maximum);
+// what is left is shared out by size.
+function planSpread(sizes, keep) {
+  const all = [...sizes.values()], total = all.reduce((n, s) => n + s.rows, 0);
+  let budget = keep;
+  for (const s of all) { s.blankPick = Math.min(s.blanks, Math.round(keep * s.blanks / total)); budget -= s.blankPick; s.valuePick = 0; }
+  const valued = all.filter(s => s.rows > s.blanks), floor = Math.floor(Math.max(0, budget) / (2 * Math.max(1, valued.length)));
+  for (const s of valued) s.valuePick = Math.min(s.rows - s.blanks, floor);
+  const rest = valued.reduce((n, s) => n + s.rows - s.blanks - s.valuePick, 0);
+  const left = Math.max(0, budget - valued.reduce((n, s) => n + s.valuePick, 0));
+  for (const s of all) {
+    const values = s.rows - s.blanks;
+    s.valueSpots = spots(values, values <= 5 ? values : Math.min(values, Math.max(2, s.valuePick + (rest ? Math.round(left * (values - s.valuePick) / rest) : 0))));
+    s.blankSpots = spots(s.blanks, s.blankPick);
+    s.seenValues = 0; s.seenBlanks = 0; s.picked = [];
+  }
+}
+const takeSpread = (s, blank) => blank ? s.blankSpots.has(s.seenBlanks++) : s.valueSpots.has(s.seenValues++);
+const spreadResult = (sizes, spec) => ({ rows: [...sizes.values()].flatMap(s => s.picked),
+  spreadBy: { ...spec, groups: [...sizes].map(([key, s]) => [key, s.rows, s.blanks]) } });
+function pickSpread(rows, keep, gi, vi, spec) {
+  const sizes = new Map(), number = rows.map(row => chartNumber(row[vi]));
+  for (const [i, row] of rows.entries()) {
+    const key = gi < 0 ? null : row[gi];
+    let s = sizes.get(key);
+    if (!s) { if (sizes.size >= SPREAD_GROUPS) return null; sizes.set(key, s = { rows: 0, blanks: 0, order: [] }); }
+    s.rows++; if (number[i] === null) s.blanks++; s.order.push(i);
+  }
+  planSpread(sizes, keep);
+  for (const s of sizes.values()) {
+    s.order.sort((a, b) => (number[a] ?? Infinity) - (number[b] ?? Infinity) || a - b);
+    for (const i of s.order) if (takeSpread(s, number[i] === null)) s.picked.push(rows[i]);
+  }
+  return spreadResult(sizes, spec);
+}
+// The same picks from a SQL result too long to hold: one pass counts each group's rows and blanks, a second reads the rows
+// ordered by the value and keeps the planned ones. null when it cannot (too many groups, a column renamed by the wrapper, …).
+async function spreadSorted(db, sql, keep, gi, vi, spec) {
+  return await withTimeout(db, (async () => {
+    const first = await (await selectOnly(db, sql)).stream();
+    const columns = first.columnNames(), types = first.columnTypes().map(t => String(t)), numeric = types.map(t => NUMERIC_TYPE.test(t));
+    // A streaming result left unread blocks the connection (DuckDB 2.0): each pass closes its own, read to the end or not.
+    const read = async (result, each) => {
+      try {
+        for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
+          const keys = gi < 0 ? null : chunk.convertColumnValues(gi, JsonDuckDBValueConverter), values = chunk.convertColumnValues(vi, JsonDuckDBValueConverter);
+          for (let r = 0; r < chunk.rowCount; r++) if (each(keys ? toCell(keys[r], numeric[gi]) : null, chartNumber(values[r]) === null, chunk, r) === false) return false;
+        }
+        return true;
+      } finally { result.closeSync(); }
+    };
+    const sizes = new Map();
+    const counted = await read(first, (key, blank) => {
+      let s = sizes.get(key);
+      if (!s) { if (sizes.size >= SPREAD_GROUPS) return false; sizes.set(key, s = { rows: 0, blanks: 0 }); }
+      s.rows++; if (blank) s.blanks++;
+    });
+    if (!counted) return null;
+    planSpread(sizes, keep);
+    const name = '"' + columns[vi].replaceAll('"', '""') + '"';
+    const second = await (await selectOnly(db, `SELECT * FROM (\n${sql.replace(/;\s*$/, '')}\n) AS madbi_spread ORDER BY TRY_CAST(${name} AS DOUBLE) NULLS LAST`)).stream();
+    if (second.columnNames().join('\u0001') !== columns.join('\u0001')) { second.closeSync(); return null; }
+    await read(second, (key, blank, chunk, r) => {
+      const s = sizes.get(key);
+      if (s && takeSpread(s, blank)) s.picked.push(chunk.convertRowValues(r, JsonDuckDBValueConverter).map((v, i) => toCell(v, numeric[i])));
+    });
+    const total = [...sizes.values()].reduce((n, s) => n + s.rows, 0);
+    return { columns, ...spreadResult(sizes, spec), truncated: true, sampled: true, total, types };
+  })(), 20000);
+}
+// A chart drawn as points or a line, whose cut result keeps rows spread through the whole result instead of its first rows
+// (a result in date order would otherwise show only its first weeks): 'jitter' for a scatter plot (picks vary inside each
+// stretch, so rows that take turns, A, B, A, B, all stay), 'step' for a line or area chart without a series column (every
+// n-th row, so the line keeps an even step). A line with a series column keeps its first rows: picking rows there would
+// leave each time with only some of its series.
+export const rowSpread = chart => chart?.type === 'scatter' ? 'jitter' : (chart?.type === 'line' || chart?.type === 'area') && !chart.series ? 'step' : null;
+// chart: the cell's chart. A box plot or histogram keeps the rows a distribution needs (distribution, see spreadSpec);
+// points and lines see rowSpread.
+export async function runSteps(table, steps, { params = [], cells = {}, extras = [], finalLimit = MAX_ROWS, failOnSystemError = false, distribution = false, chart = null } = {}) {
+  if (chart) distribution = isDistributionChart(chart.type) && chart;
+  const even = rowSpread(chart);
   const outputs = [];
   let current = null;
   const { instance, db } = await openTable(table, extras);
@@ -474,7 +648,7 @@ export async function runSteps(table, steps, { params = [], cells = {}, extras =
   try {
     for (const [index, step] of steps.entries()) {
       const started = Date.now();
-      const last = index === steps.length - 1, limit = last ? finalLimit : PASS_LIMIT;
+      const last = index === steps.length - 1, spread = last && distribution, thin = last && even, limit = last ? (spread ? Math.max(finalLimit, DIST_LIMIT) : finalLimit) : PASS_LIMIT;
       try {
         let result;
         if (step.language === 'sql') {
@@ -488,12 +662,24 @@ export async function runSteps(table, steps, { params = [], cells = {}, extras =
           const reader = await withTimeout(db, prepared.runAndReadUntil(limit + 1), 20000);
           result = readResult(reader, limit);
           if (last && result.truncated) result.total = await countRows(db, substitute(step.code, params));
+          if (spread) {
+            const keep = distRows(result.columns.length, finalLimit), total = result.truncated ? result.total : result.rows.length;
+            const spec = spreadSpec(distribution), vi = spec ? result.columns.indexOf(spec.value) : -1, gi = spec?.group ? result.columns.indexOf(spec.group) : -1;
+            const byValue = vi >= 0 && (!spec.group || gi >= 0);
+            if (!result.truncated && total > keep)
+              result = { ...result, ...((byValue && pickSpread(result.rows, keep, gi, vi, spec)) || { rows: pickRows(result.rows, keep) }), truncated: true, sampled: true, total };
+            else if (result.truncated && total > keep) {
+              const code = substitute(step.code, params);
+              result = (byValue && await spreadSorted(db, code, keep, gi, vi, spec).catch(() => null)) || await spreadSql(db, code, keep, total);
+            }
+            else if (result.truncated) result = { ...result, rows: result.rows.slice(0, keep) };   // could not be counted: its first rows, as before
+          } else if (thin && result.truncated && result.total > finalLimit) result = await spreadSql(db, substitute(step.code, params), finalLimit, result.total, thin === 'jitter');
         } else if (step.language === 'python') {
           const input = current ?? await currentData(db);
           const referenced = {};
           for (const name of new Set([...step.code.matchAll(CELL_REF)].map(([, n]) => 'cell_' + n)))
             if (cells[name]) { const r = await cellResult(name); referenced[name] = { columns: r.columns, rows: r.rows }; }
-          result = await runPython(input, step.code, { params: Object.fromEntries(params.map(p => [p.name, p.type === 'number' ? Number(p.value) : p.value])), cells: referenced, limit });
+          result = await runPython(input, step.code, { params: Object.fromEntries(params.map(p => [p.name, p.type === 'number' ? Number(p.value) : p.value])), cells: referenced, limit, spread: spread || thin ? DIST_VALUES : 0, jitter: thin === 'jitter', floor: finalLimit, dist: spread ? spreadSpec(distribution) : null });
         } else throw Object.assign(Error('알 수 없는 단계 언어입니다.'), { user: true });
         if (!last && result.truncated) throw Object.assign(Error(`이 단계 결과가 ${PASS_LIMIT.toLocaleString('ko-KR')}행을 넘어 다음 단계로 넘길 수 없습니다. 이 단계에서 필요한 행·열만 남기거나 먼저 집계하세요.`), { user: true });
         current = result;

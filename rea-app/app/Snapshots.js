@@ -44,7 +44,7 @@ export default function Snapshots({analysisId}) {
       {list === null ? <small>불러오는 중…</small> : list.length === 0 ? <small>아직 저장한 버전이 없습니다.</small> :
         <ul className="snapshot-items">{list.map(s=><li key={s.id}>
           <div><b>{s.name}</b>{s.auto && <span className="snapshot-auto">자동</span>}
-            {s.replacedBy && <small>‘{s.replacedBy}’로 바꾸기 직전의 상태</small>}
+            {s.replacedBy && <small>‘{s.replacedBy}’ 저장본으로 바꾸기 직전의 상태</small>}
             <small>{when(s.createdAt)} · 셀 {s.cells}개{s.notes ? ` · 메모 ${s.notes}개` : ''}{s.titles?.length ? ' · ' + s.titles.slice(0,3).join(', ') : ''}</small></div>
           {confirm === s.id ? <span className="snapshot-confirm"><small>지금 노트북을 이 버전으로 바꿉니다. 지금 상태는 자동으로 저장됩니다.</small>
               <button type="button" className="small primary-ghost" disabled={state.busy} onClick={()=>restore(s)}>복원</button>

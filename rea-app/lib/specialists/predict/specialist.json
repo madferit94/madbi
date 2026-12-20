@@ -1,6 +1,6 @@
 {
   "id": "predict",
-  "version": "1.3",
+  "version": "1.8",
   "kind": "model",
   "name": "MadPredict · 표 예측",
   "order": 1,
@@ -34,6 +34,22 @@
       "label": "순서 열(날짜·시즌 등, 있으면 앞으로 학습해 뒤를 맞힘)",
       "type": "column",
       "optional": true
+    },
+    {
+      "key": "split",
+      "label": "검증 방식",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        {
+          "value": "auto",
+          "label": "자동(날짜 열이 있으면 시간 순서로)"
+        },
+        {
+          "value": "random",
+          "label": "무작위로 섞어서"
+        }
+      ]
     }
   ]
 }
